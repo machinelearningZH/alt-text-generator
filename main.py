@@ -182,7 +182,6 @@ def process_url(url: str) -> None:
 
 def main() -> None:
     """Main application function."""
-
     with st.sidebar:
         st.header(f"✍️ {config['app_name']}")
         st.markdown(APP_INFO)
@@ -305,7 +304,10 @@ def main() -> None:
         # Optional context input
         context_text = st.text_area(
             "📝 Kontext (optional)",
-            placeholder="Beschreibe den Kontext des Bildes, z.B. wo es verwendet wird oder was es zeigt...",
+            placeholder=(
+                "Beschreibe den Kontext des Bildes, "
+                "z.B. wo es verwendet wird oder was es zeigt..."
+            ),
             help="Zusätzlicher Kontext hilft bei der Erstellung besserer Alt-Texte",
             height=100,
         )
@@ -332,7 +334,8 @@ def main() -> None:
                     used_context = st.session_state.get("uploaded_alt_context", "")
                     if context_text.strip() != used_context:
                         st.info(
-                            "Der Kontext wurde geändert. Mit «Neu erstellen» kann der Entwurf aktualisiert werden."
+                            "Der Kontext wurde geändert. Mit «Neu erstellen» "
+                            "kann der Entwurf aktualisiert werden."
                         )
                     st.markdown("**KI-generierter Alt-Text (Deutsch):**")
                     st.success(st.session_state.uploaded_alt_text)

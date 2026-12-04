@@ -1,5 +1,4 @@
 import atexit
-from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -49,10 +48,16 @@ class HttpClient:
         self.session.headers.update({"User-Agent": config["requests"]["user_agent"]})
         self.timeout = config["requests"]["timeout"]
 
-    def get(self, url: str, **kwargs: Any) -> requests.Response:
+    def get(
+        self,
+        url: str,
+        *,
+        stream: bool = False,
+        timeout: float | tuple[float, float] | None = None,
+    ) -> requests.Response:
         """Make a GET request with configured timeout."""
-        kwargs.setdefault("timeout", self.timeout)
-        return self.session.get(url, **kwargs)
+        effective_timeout = self.timeout if timeout is None else timeout
+        return self.session.get(url, stream=stream, timeout=effective_timeout)
 
     def close(self) -> None:
         """Close the session."""

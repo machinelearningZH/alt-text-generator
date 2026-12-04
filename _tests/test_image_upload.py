@@ -38,11 +38,15 @@ def test_animation_uses_only_the_first_frame(image_format: str) -> None:
         prepared = prepare_image(source.getvalue())
 
     with BytesIO(prepared.content) as output, Image.open(output) as image:
-        assert image.n_frames == 1
+        assert getattr(image, "n_frames", 1) == 1
         assert image.size == (16, 8)
         with image.convert("RGB") as rgb:
-            red, green, blue = rgb.getpixel((8, 4))
-            assert red > 240 and green < 15 and blue < 15
+            pixel = rgb.getpixel((8, 4))
+            assert isinstance(pixel, tuple)
+            red, green, blue = pixel
+            assert red > 240
+            assert green < 15
+            assert blue < 15
 
 
 def test_resize_caps_model_edge_and_preserves_transparency(
@@ -119,8 +123,12 @@ def test_single_page_tiff_preserves_16_bit_grayscale_tones() -> None:
     with Image.open(BytesIO(prepared.content)) as resized:
         assert resized.size == (16, 8)
         grayscale = resized.convert("L")
-        assert 60 <= grayscale.getpixel((4, 4)) <= 70
-        assert 185 <= grayscale.getpixel((12, 4)) <= 200
+        dark_pixel = grayscale.getpixel((4, 4))
+        light_pixel = grayscale.getpixel((12, 4))
+        assert isinstance(dark_pixel, int)
+        assert isinstance(light_pixel, int)
+        assert 60 <= dark_pixel <= 70
+        assert 185 <= light_pixel <= 200
 
 
 def test_multi_page_tiff_is_rejected() -> None:

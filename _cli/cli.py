@@ -1,5 +1,4 @@
-"""
-CLI tool for generating alt texts for images.
+"""CLI tool for generating alt texts for images.
 
 This command-line interface allows you to generate alt texts for:
 - Single images (local files or URLs)
@@ -148,7 +147,8 @@ class AltTextCLI:
         )
 
         print(
-            f"\n📊 Processed {total_websites} websites, found {len(results)} images, {successful} successful"
+            f"\n📊 Processed {total_websites} websites, "
+            f"found {len(results)} images, {successful} successful"
         )
         return self._export_report(results, output_file, format_type) and successful > 0
 

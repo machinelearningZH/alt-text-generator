@@ -6,7 +6,7 @@ STREAMLIT_ARGS ?=
 CLI_ARGS ?= --help
 PYTEST_ARGS ?=
 
-.PHONY: help sync run cli test lint format format-check check
+.PHONY: help sync run cli test lint typecheck format format-check check
 
 help:
 	@printf '%s\n' \
@@ -17,11 +17,10 @@ help:
 	  '  cli           Show CLI help or run a subcommand (CLI_ARGS=...)' \
 	  '  test          Run pytest (PYTEST_ARGS=...)' \
 	  '  lint          Run Ruff lint checks' \
+	  '  typecheck     Run ty type checks' \
 	  '  format        Format Python files with Ruff' \
 	  '  format-check  Check formatting without editing files' \
-	  '  check         Run lint, format-check, and test' \
-	  '' \
-	  'Ruff targets require Ruff in the uv environment or on PATH.' \
+	  '  check         Run lint, format-check, typecheck, and test' \
 	  '' \
 	  'Examples:' \
 	  '  make run PORT=8502' \
@@ -43,10 +42,13 @@ test:
 lint:
 	uv run --locked ruff check .
 
+typecheck:
+	uv run --locked ty check
+
 format:
 	uv run --locked ruff format .
 
 format-check:
 	uv run --locked ruff format --check .
 
-check: lint format-check test
+check: lint format-check typecheck test

@@ -128,7 +128,7 @@ We welcome feedback and contributions! [Email us](mailto:datashop@statistik.zh.c
 
 ### Development and Testing
 
-We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting and `pytest` for tests:
+We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting, [`ty`](https://docs.astral.sh/ty/) for type checking, and `pytest` for tests:
 
 ```bash
 uv run pytest
@@ -139,12 +139,10 @@ Or use the `Makefile` targets:
 ```bash
 make test          # Run pytest
 make lint          # Run Ruff lint checks
+make typecheck     # Run ty type checks
 make format        # Format Python files with Ruff
-make check         # Run lint, format-check, and test
+make check         # Run lint, format-check, typecheck, and test
 ```
-
-> [!NOTE]
-> The Ruff `Makefile` targets require `ruff` to be installed in the `uv` environment or available on your `PATH`.
 
 ## License
 

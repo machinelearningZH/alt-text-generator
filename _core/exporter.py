@@ -21,7 +21,8 @@ def write_literal_workbook(
     """Write an Excel sheet while keeping string cells literal."""
     workbook = Workbook()
     worksheet = workbook.active
-    assert worksheet is not None
+    if worksheet is None:
+        raise RuntimeError("Workbook has no active worksheet")
     worksheet.title = sheet_name
     widths = [0] * len(headers)
 

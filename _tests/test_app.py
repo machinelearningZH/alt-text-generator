@@ -164,7 +164,8 @@ def test_tiff_upload_uses_the_same_resized_image_for_preview_and_generation(
 
     assert not app.exception
     [prepared] = submitted
-    assert previews and all(preview == prepared.content for preview in previews)
+    assert previews
+    assert all(preview == prepared.content for preview in previews)
     assert prepared.mime_type == "image/webp"
     with BytesIO(prepared.content) as buffer, Image.open(buffer) as image:
         assert image.format == "WEBP"

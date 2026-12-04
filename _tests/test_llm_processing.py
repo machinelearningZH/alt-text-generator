@@ -122,7 +122,7 @@ def test_rejected_remote_image_never_reaches_provider(
 
 
 @pytest.mark.parametrize(
-    "retry_reason, expected", [("stop", "Weisse Brücke"), ("length", None)]
+    ("retry_reason", "expected"), [("stop", "Weisse Brücke"), ("length", None)]
 )
 def test_truncated_completion_gets_one_larger_retry(
     generator: AltTextGenerator,
@@ -166,10 +166,11 @@ def test_invalid_input_bytes_do_not_reach_provider(generator: AltTextGenerator) 
 
 def test_malformed_provider_json_fails_without_escaping(
     generator: AltTextGenerator,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def invalid_json(**parameters: object) -> ChatCompletion:
         raise JSONDecodeError("Invalid JSON", "invalid", 0)
 
-    generator.client.chat.completions.create = invalid_json
+    monkeypatch.setattr(generator.client.chat.completions, "create", invalid_json)
 
     assert generator.generate_alt_text_from_bytes(PNG_BYTES) is None

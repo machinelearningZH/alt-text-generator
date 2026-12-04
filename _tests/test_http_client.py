@@ -2,6 +2,7 @@ from io import BytesIO
 
 import pytest
 import requests
+import requests.adapters
 
 from _core.config import config
 from _core.http_client import HttpClient, ResponseTooLargeError, read_response_bytes
@@ -10,8 +11,9 @@ from _core.http_client import HttpClient, ResponseTooLargeError, read_response_b
 class FragmentedBody(BytesIO):
     """Return small chunks even when the caller requests a larger read."""
 
-    def read(self, size: int = -1) -> bytes:
-        return super().read(min(size, 2) if size >= 0 else 2)
+    def read(self, size: int | None = -1, /) -> bytes:
+        chunk_size = 2 if size is None or size < 0 else min(size, 2)
+        return super().read(chunk_size)
 
 
 def test_oversized_content_length_rejects_without_reading_body() -> None:
@@ -47,11 +49,9 @@ def test_stream_rejects_oversized_body_without_draining_it(
         assert body.tell() < len(body.getvalue())
 
 
-@pytest.mark.parametrize(
-    ("options", "expected_timeout"), [({}, 7), ({"timeout": 2}, 2)]
-)
+@pytest.mark.parametrize(("timeout", "expected_timeout"), [(None, 7), (2, 2)])
 def test_get_applies_request_settings_at_the_transport(
-    monkeypatch: pytest.MonkeyPatch, options: dict[str, int], expected_timeout: int
+    monkeypatch: pytest.MonkeyPatch, timeout: int | None, expected_timeout: int
 ) -> None:
     url = "https://example.test/image.png"
     monkeypatch.setitem(config["requests"], "user_agent", "Example Image Client")
@@ -76,7 +76,7 @@ def test_get_applies_request_settings_at_the_transport(
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
     client = HttpClient()
     try:
-        with client.get(url, stream=True, **options) as response:
+        with client.get(url, stream=True, timeout=timeout) as response:
             assert response.content == b"image data"
     finally:
         client.close()
