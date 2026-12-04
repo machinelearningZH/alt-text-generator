@@ -1,5 +1,4 @@
 import re
-from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from io import BytesIO
@@ -58,23 +57,7 @@ def write_literal_workbook(
         workbook.close()
 
 
-class BaseExporter(ABC):
-    """Abstract base class for data exporters."""
-
-    @abstractmethod
-    def prepare_data(self, images: list[ImageInfo]) -> list[dict[str, str]]:
-        """Prepare image data for export."""
-
-    @abstractmethod
-    def create_file(self, images: list[ImageInfo]) -> BytesIO:
-        """Create a file from image data and return it as BytesIO."""
-
-    @abstractmethod
-    def get_filename(self) -> str:
-        """Generate a filename for the export."""
-
-
-class ExcelExporter(BaseExporter):
+class ExcelExporter:
     """Export image processing results to Excel."""
 
     def __init__(self) -> None:

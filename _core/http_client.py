@@ -54,11 +54,6 @@ class HttpClient:
         kwargs.setdefault("timeout", self.timeout)
         return self.session.get(url, **kwargs)
 
-    def head(self, url: str, **kwargs: Any) -> requests.Response:
-        """Make a HEAD request with configured timeout."""
-        kwargs.setdefault("timeout", self.timeout)
-        return self.session.head(url, **kwargs)
-
     def close(self) -> None:
         """Close the session."""
         self.session.close()

@@ -1,14 +1,19 @@
+import json
 import sys
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from typing import Never
 
 import pytest
+import requests
 from openpyxl import load_workbook
 
 from _cli import cli
 from _core import cli_processor
 from _core.cli_processor import BatchProcessor
+from _core.config import config
+from _core.http_client import get_http_client
 from _core.models import ImageInfo
 
 
@@ -41,7 +46,7 @@ def test_cli_keeps_exception_details_out_of_console_output(
     assert marker not in captured.err
 
 
-def test_parallel_batch_keeps_input_order_when_second_result_finishes_first(
+def test_parallel_batch_keeps_input_order_when_a_later_image_fails_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_url = "https://example.test/first.png"
@@ -53,7 +58,8 @@ def test_parallel_batch_keeps_input_order_when_second_result_finishes_first(
         def generate_alt_text(self, image: ImageInfo) -> str:
             if image.url == first_url:
                 assert second_reported.wait(5), "Second image did not complete"
-            return "Ein Bild"
+                return "Ein Bild"
+            raise RuntimeError("private provider detail")
 
     def on_progress(url: str, success: bool, alt_text: str | None) -> None:
         progress.append((url, success, alt_text))
@@ -65,8 +71,19 @@ def test_parallel_batch_keeps_input_order_when_second_result_finishes_first(
         [first_url, second_url], max_workers=2, progress_callback=on_progress
     )
 
-    assert progress == [(second_url, True, "Ein Bild"), (first_url, True, "Ein Bild")]
-    assert [result["url"] for result in results] == [first_url, second_url]
+    assert progress == [(second_url, False, None), (first_url, True, "Ein Bild")]
+    first, second = results
+    assert (first["url"], first["generated_alt_text"], first["success"]) == (
+        first_url,
+        "Ein Bild",
+        True,
+    )
+    assert (second["url"], second["generated_alt_text"], second["success"]) == (
+        second_url,
+        None,
+        False,
+    )
+    assert second["error"] == "Image processing failed (RuntimeError)"
 
 
 def test_single_passes_local_image_bytes_context_and_existing_alt(
@@ -136,11 +153,11 @@ def test_single_rejects_nonlocal_file_uri_without_accessing_disk_or_provider(
     class Generator:
         pass
 
-    def unexpected_path(path: str) -> Never:
+    def unexpected_stat(path: Path) -> Never:
         raise AssertionError("Nonlocal file URI reached the filesystem")
 
     monkeypatch.setattr(cli_processor, "AltTextGenerator", Generator)
-    monkeypatch.setattr(cli_processor, "Path", unexpected_path)
+    monkeypatch.setattr(Path, "is_file", unexpected_stat)
     result = BatchProcessor().process_single_image(
         "file://example.test/share/image.png"
     )
@@ -159,14 +176,35 @@ def test_single_routes_long_http_url_without_querying_local_path(
             assert image.url == url
             return "Holzsteg am See"
 
-    def unexpected_path(path: str) -> Never:
+    def unexpected_stat(path: Path) -> Never:
         raise AssertionError("Remote image URL reached the filesystem")
 
     monkeypatch.setattr(cli_processor, "AltTextGenerator", Generator)
-    monkeypatch.setattr(cli_processor, "Path", unexpected_path)
+    monkeypatch.setattr(Path, "is_file", unexpected_stat)
     result = BatchProcessor().process_single_image(url)
 
     assert result["generated_alt_text"] == "Holzsteg am See"
+
+
+def test_single_rejects_oversized_local_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "large.png"
+    path.write_bytes(b"five!")
+    monkeypatch.setitem(config["images"], "max_download_bytes", 4)
+
+    class Generator:
+        def generate_alt_text_from_bytes(
+            self, content: bytes, *, context: str, current_alt: str | None
+        ) -> Never:
+            pytest.fail("Oversized image was sent for generation")
+
+    monkeypatch.setattr(cli_processor, "AltTextGenerator", Generator)
+
+    result = BatchProcessor().process_single_image(str(path))
+
+    assert result["success"] is False
+    assert result["error"] == "Image exceeds the 4-byte limit"
 
 
 def test_batch_writes_report_and_exits_nonzero_when_all_images_fail(
@@ -209,16 +247,74 @@ def test_batch_writes_report_and_exits_nonzero_when_all_images_fail(
         workbook.close()
 
 
+@pytest.mark.parametrize("export_directory_exists", [True, False])
+def test_scrape_exports_json_and_reports_export_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    export_directory_exists: bool,
+) -> None:
+    url = "https://example.test/parks/"
+    output_dir = tmp_path / "reports"
+    if export_directory_exists:
+        output_dir.mkdir()
+    output = output_dir / "results.json"
+
+    class Generator:
+        def generate_alt_text(self, image: ImageInfo) -> str:
+            return "Holzsteg am Zürichsee"
+
+    def get_page(requested_url: str, *, stream: bool) -> requests.Response:
+        assert requested_url == url
+        response = requests.Response()
+        response.url = requested_url
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/html"
+        response.raw = BytesIO(
+            b'<figure><img src="bridge.png" alt="">'
+            b"<figcaption>Historischer Uferweg.</figcaption></figure>"
+        )
+        return response
+
+    monkeypatch.setattr(cli_processor, "AltTextGenerator", Generator)
+    monkeypatch.setattr(get_http_client(), "get", get_page)
+    monkeypatch.setattr(
+        sys, "argv", ["generate-alt-text-cli", "scrape", url, "-o", str(output)]
+    )
+
+    if export_directory_exists:
+        cli.main()
+        assert json.loads(output.read_text(encoding="utf-8")) == [
+            {
+                "url": f"{url}bridge.png",
+                "context": "Historischer Uferweg.",
+                "original_alt_text": "",
+                "alt_status": 'Leer (alt="")',
+                "generated_alt_text": "Holzsteg am Zürichsee",
+                "success": True,
+            }
+        ]
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 1
+        assert "Failed to export results" in capsys.readouterr().out
+        assert not output.exists()
+
+
 def test_websites_exports_failed_row_and_literal_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     website = "https://example.test/parks/"
+    next_website = "https://example.test/museums/"
     input_file = tmp_path / "websites.txt"
-    input_file.write_text(f"{website}\n", encoding="utf-8")
+    input_file.write_text(f"{website}\n{next_website}\n", encoding="utf-8")
     output_file = tmp_path / "results.xlsx"
 
     class Scraper:
         def scrape_page(self, url: str) -> list[ImageInfo]:
+            if url == next_website:
+                return [ImageInfo(url=f"{url}gallery.png")]
             assert url == website
             return [
                 ImageInfo(url=f"{url}first.png", alt_text="=1+1", context="=1+2"),
@@ -252,6 +348,7 @@ def test_websites_exports_failed_row_and_literal_text(
     try:
         sheet = workbook["Website Alt Text Results"]
         header = {cell.value: cell.column for cell in sheet[1]}
+        assert sheet.max_row == 4
         literal_values = {
             "original_alt_text": "=1+1",
             "context": "=1+2",
@@ -261,7 +358,13 @@ def test_websites_exports_failed_row_and_literal_text(
             cell = sheet.cell(2, header[name])
             assert cell.value == value
             assert cell.data_type == "s"
-        assert sheet.cell(2, header["website_order"]).value == 1
+        assert [
+            (
+                sheet.cell(row, header["source_website"]).value,
+                sheet.cell(row, header["website_order"]).value,
+            )
+            for row in range(2, 5)
+        ] == [(website, 1), (website, 1), (next_website, 2)]
         assert sheet.cell(2, header["status"]).value == "Erstellt"
         assert sheet.cell(3, header["image_url"]).value == f"{website}second.png"
         assert sheet.cell(3, header["alt_status"]).value == 'Leer (alt="")'

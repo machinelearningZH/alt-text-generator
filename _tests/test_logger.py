@@ -18,12 +18,15 @@ import sys
 sys.path.insert(0, sys.argv[1])
 logging.basicConfig(level=logging.INFO, stream=sys.stdout)
 
+from _core.config import config
 from _core.logger import get_logger, setup_logging
 
+config.log_level = logging.WARNING
 setup_logging()
 setup_logging()
 logger = get_logger('test_worker')
-logger.info('Run started')
+logger.info('Below the configured log level')
+logger.warning('Run delayed')
 try:
     raise ValueError('private provider response')
 except ValueError:
@@ -40,16 +43,16 @@ except ValueError:
 
     assert result.stdout == ""
     assert not list(tmp_path.iterdir())
-    started, failed = [json.loads(line) for line in result.stderr.splitlines()]
-    for record in (started, failed):
+    delayed, failed = [json.loads(line) for line in result.stderr.splitlines()]
+    for record in (delayed, failed):
         assert datetime.fromisoformat(
             record.pop("timestamp")
         ).utcoffset() == UTC.utcoffset(None)
 
-    assert started == {
-        "level": "INFO",
+    assert delayed == {
+        "level": "WARNING",
         "logger": "test_worker",
-        "message": "Run started",
+        "message": "Run delayed",
     }
     assert failed == {
         "level": "ERROR",

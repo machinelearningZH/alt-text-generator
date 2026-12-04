@@ -31,12 +31,11 @@ _HANDLER = logging.StreamHandler()
 _HANDLER.setFormatter(_JsonFormatter())
 
 
-def setup_logging() -> logging.Logger:
+def setup_logging() -> None:
     """Configure application logging independently of host and SDK logging."""
     _LOGGER.setLevel(config.log_level)
     _LOGGER.propagate = False
     _LOGGER.addHandler(_HANDLER)
-    return get_logger(__name__)
 
 
 def get_logger(name: str) -> logging.Logger:

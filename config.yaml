@@ -11,7 +11,7 @@ api:
 
 # LLM Configuration
 llm:
-  default_model: "google/gemini-3-flash-preview"
+  default_model: "google/gemini-3.8-flash"
   max_workers: 20 # Number of parallel LLM requests
   max_tokens: 2048 # Token budget for the first LLM response
   retry_max_tokens: 4096 # Token budget for one retry after a length cutoff
@@ -35,7 +35,6 @@ logging:
 # Request Configuration
 requests:
   timeout: 30
-  max_retries: 3
   max_html_bytes: 5242880 # Maximum HTML response size (5 MiB)
   user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 
@@ -51,10 +50,6 @@ ui:
   max_context_display: 2000 # Maximum characters to display in context preview
   image_display_width: 400 # Width for image preview
   max_page_images: 50 # Maximum images processed per page in the Streamlit app
-
-# CMS Configuration
-cms:
-  link_prefix: "your-cms-link-prefix" # Prefix for your CMS links
 
 # Excel Export Configuration
 excel:

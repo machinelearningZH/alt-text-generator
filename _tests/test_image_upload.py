@@ -25,6 +25,26 @@ def test_small_plain_image_keeps_its_original_bytes(image_format: str) -> None:
     assert prepared.mime_type == "image/" + image_format.lower()
 
 
+@pytest.mark.parametrize("image_format", ["GIF", "PNG", "WEBP"])
+def test_animation_uses_only_the_first_frame(image_format: str) -> None:
+    with (
+        Image.new("RGB", (16, 8), "red") as first_frame,
+        Image.new("RGB", (16, 8), "blue") as second_frame,
+        BytesIO() as source,
+    ):
+        first_frame.save(
+            source, image_format, save_all=True, append_images=[second_frame]
+        )
+        prepared = prepare_image(source.getvalue())
+
+    with BytesIO(prepared.content) as output, Image.open(output) as image:
+        assert image.n_frames == 1
+        assert image.size == (16, 8)
+        with image.convert("RGB") as rgb:
+            red, green, blue = rgb.getpixel((8, 4))
+            assert red > 240 and green < 15 and blue < 15
+
+
 def test_resize_caps_model_edge_and_preserves_transparency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1,6 +1,7 @@
-import yaml
-from pathlib import Path
 import logging
+from pathlib import Path
+
+import yaml
 
 
 class Config:
@@ -20,10 +21,6 @@ class Config:
     def __getitem__(self, key):
         """Allow dictionary-like access to YAML config."""
         return self._yaml_config[key]
-
-    def get(self, key, default=None):
-        """Get a value from YAML config with optional default."""
-        return self._yaml_config.get(key, default)
 
 
 # Create a single instance to be imported by other modules

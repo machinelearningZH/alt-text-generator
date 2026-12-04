@@ -78,11 +78,6 @@ class WebScraper:
     def __init__(self) -> None:
         self.http_client = get_http_client()
 
-    def fetch_html(self, url: str) -> BeautifulSoup | None:
-        """Fetch and parse HTML content from the given URL."""
-        fetched = self._fetch_html(url)
-        return fetched[0] if fetched is not None else None
-
     def _fetch_html(self, url: str) -> tuple[BeautifulSoup, str] | None:
         """Fetch bounded HTML and the document's URL after redirects."""
         if not is_http_url(url):
@@ -118,15 +113,6 @@ class WebScraper:
         except (FeatureNotFound, ParserRejectedMarkup) as error:
             logger.warning("HTML parsing failed (%s)", type(error).__name__)
         return None
-
-    def is_supported_image(self, img_url: str) -> bool:
-        """Check whether a remote image path has a supported extension."""
-        if not is_http_url(img_url):
-            return False
-        path = urlparse(img_url).path.lower()
-        return any(
-            path.endswith(ext) for ext in config["images"]["supported_extensions"]
-        )
 
     def extract_text_content(self, element: Tag | None) -> str:
         """Extract clean text content from an HTML element."""
@@ -168,7 +154,7 @@ class WebScraper:
         return context_texts
 
     def find_context_elements(self, img_element: Tag) -> list[str]:
-        """Find surrounding context elements for an image by traversing both upwards and downwards."""
+        """Find surrounding context for an image in its ancestors and siblings."""
         settings = config["html_parsing"]
         max_chars = settings.get("max_context_chars", DEFAULT_MAX_CONTEXT_CHARS)
         max_elements = settings["max_context_elements"]
@@ -183,9 +169,6 @@ class WebScraper:
             img_element, context_texts, processed_elements, max_elements
         )
         self._collect_sibling_context(
-            img_element, context_texts, processed_elements, max_elements
-        )
-        self._collect_descendant_context(
             img_element, context_texts, processed_elements, max_elements
         )
 
@@ -237,30 +220,6 @@ class WebScraper:
             )
             context_texts.extend(sibling_context)
 
-    def _collect_descendant_context(
-        self,
-        img_element: Tag,
-        context_texts: list[str],
-        processed_elements: set[int],
-        max_elements: int,
-    ) -> None:
-        """Collect additional context from descendants if needed."""
-        if not img_element.parent or len(context_texts) >= max_elements:
-            return
-
-        # Limit descendant search to immediate children to avoid performance issues
-        for child in img_element.parent.find_all(recursive=False):
-            if len(context_texts) >= max_elements:
-                break
-
-            if id(child) not in processed_elements:
-                child_context = self.extract_context_from_element(
-                    child, processed_elements
-                )
-                # Add only the first context item to prevent noise
-                if child_context:
-                    context_texts.append(child_context[0])
-
     def _clean_context_texts(self, context_texts: list[str]) -> list[str]:
         """Clean and deduplicate context texts."""
         # Remove unwanted texts
@@ -301,7 +260,11 @@ class WebScraper:
         """Find the first supported URL from standard or lazy image attributes."""
         for attribute in ("src", "data-src"):
             url = _resolve_http_url(base_url, img.get(attribute))
-            if url is not None and self.is_supported_image(url):
+            if url is None:
+                continue
+            path = urlparse(url).path.lower()
+            extensions = config["images"]["supported_extensions"]
+            if any(path.endswith(ext) for ext in extensions):
                 return url
         return None
 

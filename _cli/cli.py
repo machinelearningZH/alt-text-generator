@@ -16,7 +16,7 @@ from pathlib import Path
 # Add parent directory to path to import _core modules
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from _core.cli_processor import BatchProcessor
+from _core.cli_processor import BatchProcessor, ImageResult
 from _core.config import config
 from _core.logger import get_logger
 from _core.models import ImageInfo
@@ -61,7 +61,6 @@ class AltTextCLI:
         """Initialize the CLI with the batch processor."""
         try:
             self.processor = BatchProcessor()
-            self.default_max_workers = config["llm"]["max_workers"]
         except ValueError:
             logger.exception("API configuration error")
             print(
@@ -82,10 +81,10 @@ class AltTextCLI:
         if result["success"]:
             print(f"✅ Generated alt text: {result['generated_alt_text']}")
             return result["generated_alt_text"]
-        else:
-            error_msg = result.get("error", "No usable alt text returned")
-            print(f"❌ Failed to generate alt text: {error_msg}")
-            return None
+
+        error_msg = result.get("error", "No usable alt text returned")
+        print(f"❌ Failed to generate alt text: {error_msg}")
+        return None
 
     def process_and_export(
         self,
@@ -97,10 +96,6 @@ class AltTextCLI:
         is_webpage: bool = False,
     ) -> bool:
         """Process images and optionally export results."""
-        if max_workers is None:
-            max_workers = self.default_max_workers
-
-        # Determine processing type and execute
         if is_webpage:
             print(f"🕷️  Scraping images from: {source}")
             results = self.processor.scrape_and_process_webpage(
@@ -123,19 +118,7 @@ class AltTextCLI:
 
         successful = sum(1 for r in results if r["success"])
         print(f"\n📊 Processed {len(results)} images, {successful} successful")
-
-        # Export results if output file is specified
-        if output_file:
-            export_success = self.processor.export_results(
-                results, output_file, format_type
-            )
-            if export_success:
-                print(f"📄 Results exported to {output_file}")
-            else:
-                print("❌ Failed to export results")
-                return False
-
-        return successful > 0
+        return self._export_report(results, output_file, format_type) and successful > 0
 
     def process_websites_and_export(
         self,
@@ -145,9 +128,6 @@ class AltTextCLI:
         max_workers: int | None = None,
     ) -> bool:
         """Process multiple websites and optionally export results."""
-        if max_workers is None:
-            max_workers = self.default_max_workers
-
         print(f"🌐 Processing websites from: {source}")
 
         def website_progress(url: str, current: int, total: int) -> None:
@@ -170,23 +150,24 @@ class AltTextCLI:
         print(
             f"\n📊 Processed {total_websites} websites, found {len(results)} images, {successful} successful"
         )
+        return self._export_report(results, output_file, format_type) and successful > 0
 
-        # Export results if output file is specified
-        if output_file:
-            export_success = self.processor.export_results(
-                results, output_file, format_type
-            )
-            if export_success:
-                print(f"📄 Results exported to {output_file}")
-            else:
-                print("❌ Failed to export results")
-                return False
-
-        return successful > 0
+    def _export_report(
+        self, results: list[ImageResult], output_file: str | None, format_type: str
+    ) -> bool:
+        """Write the report if requested and print its outcome."""
+        if not output_file:
+            return True
+        if not self.processor.export_results(results, output_file, format_type):
+            print("❌ Failed to export results")
+            return False
+        print(f"📄 Results exported to {output_file}")
+        return True
 
 
 def create_parser() -> argparse.ArgumentParser:
     """Create and configure the argument parser."""
+    default_workers = config["llm"]["max_workers"]
     parser = argparse.ArgumentParser(
         description="Generate alt texts for images using AI",
         epilog=f"""
@@ -196,7 +177,7 @@ Examples:
   %(prog)s batch urls.txt --output results.json
   %(prog)s scrape https://example.com --output webpage_images.xlsx --format excel
   %(prog)s websites website_urls.txt --output all_websites.xlsx --format excel
-  %(prog)s batch urls.txt --workers {config["llm"]["max_workers"]} --context "Marketing images"
+  %(prog)s batch urls.txt --workers {default_workers} --context "Marketing images"
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -227,42 +208,12 @@ Examples:
     batch_parser.add_argument(
         "--context", "-c", default="", help="Additional context for all images"
     )
-    batch_parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help=f"Number of parallel workers (default: {config['llm']['max_workers']})",
-    )
-    batch_parser.add_argument("--output", "-o", help="Output file for results")
-    batch_parser.add_argument(
-        "--format",
-        "-f",
-        choices=["json", "excel"],
-        default="json",
-        help="Output format (default: json)",
-    )
 
     # Web scraping command
     scrape_parser = subparsers.add_parser(
         "scrape", help="Scrape images from a webpage and generate alt texts"
     )
     scrape_parser.add_argument("url", help="URL of the webpage to scrape")
-    scrape_parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help=f"Number of parallel workers (default: {config['llm']['max_workers']})",
-    )
-    scrape_parser.add_argument("--output", "-o", help="Output file for results")
-    scrape_parser.add_argument(
-        "--format",
-        "-f",
-        choices=["json", "excel"],
-        default="json",
-        help="Output format (default: json)",
-    )
 
     # Website batch processing command
     websites_parser = subparsers.add_parser(
@@ -271,21 +222,22 @@ Examples:
     websites_parser.add_argument(
         "file", help="Text file containing website URLs (one per line)"
     )
-    websites_parser.add_argument(
-        "--workers",
-        "-w",
-        type=int,
-        default=None,
-        help=f"Number of parallel workers (default: {config['llm']['max_workers']})",
-    )
-    websites_parser.add_argument("--output", "-o", help="Output file for results")
-    websites_parser.add_argument(
-        "--format",
-        "-f",
-        choices=["json", "excel"],
-        default="json",
-        help="Output format (default: json)",
-    )
+
+    for batch_subparser in (batch_parser, scrape_parser, websites_parser):
+        batch_subparser.add_argument(
+            "--workers",
+            "-w",
+            type=int,
+            help=f"Number of parallel workers (default: {default_workers})",
+        )
+        batch_subparser.add_argument("--output", "-o", help="Output file for results")
+        batch_subparser.add_argument(
+            "--format",
+            "-f",
+            choices=["json", "excel"],
+            default="json",
+            help="Output format (default: json)",
+        )
 
     return parser
 

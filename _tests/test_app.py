@@ -18,9 +18,8 @@ APP = Path(__file__).resolve().parents[1] / "main.py"
 PAGE_URL = "https://example.test/gallery/"
 
 
-def analyze_page() -> AppTest:
-    app = AppTest.from_file(str(APP)).run()
-    app.text_input[0].set_value(PAGE_URL)
+def analyze_page(app: AppTest, url: str = PAGE_URL) -> AppTest:
+    app.text_input[0].set_value(url)
     next(
         button for button in app.button if "Webseite analysieren" in button.label
     ).click()
@@ -31,29 +30,37 @@ def analyze_page() -> AppTest:
 def fake_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(AltTextGenerator, "__init__", lambda self: None)
 
-    def unexpected_head(self: WebScraper, url: str) -> bool:
-        raise AssertionError(
-            "Page analysis should use the scraper without a preflight request"
-        )
 
-    monkeypatch.setattr(WebScraper, "validate_url", unexpected_head, raising=False)
-
-
-@pytest.mark.parametrize("images", [None, []])
-def test_website_distinguishes_fetch_failure_from_empty_page(
+@pytest.mark.parametrize("images", [None, []], ids=["fetch-failed", "no-images"])
+def test_website_failed_or_empty_analysis_clears_previous_results(
     monkeypatch: pytest.MonkeyPatch, images: list[ImageInfo] | None
 ) -> None:
-    monkeypatch.setattr(WebScraper, "scrape_page", lambda self, url: images)
+    def scrape(self: WebScraper, url: str) -> list[ImageInfo] | None:
+        if url == PAGE_URL:
+            return [ImageInfo(f"{url}bridge.png")]
+        return images
 
-    app = analyze_page()
+    monkeypatch.setattr(WebScraper, "scrape_page", scrape)
+    monkeypatch.setattr(
+        AltTextGenerator, "generate_alt_text", lambda self, image: "Holzsteg am See"
+    )
+    app = analyze_page(AppTest.from_file(str(APP)).run())
+    assert any(message.value == "Holzsteg am See" for message in app.success)
+    assert app.get("download_button")
+
+    analyze_page(app, "https://example.test/next/")
 
     assert not app.exception
     if images is None:
         assert any("HTML-Inhalt" in error.value for error in app.error)
+        assert not app.warning
     else:
         assert any(
             "Keine unterstützten Bilder" in warning.value for warning in app.warning
         )
+        assert not app.error
+    assert not app.success
+    assert not app.get("download_button")
     assert not app.get("progress")
 
 
@@ -74,7 +81,7 @@ def test_website_bounds_generation_and_shows_failures_and_alt_attributes(
 
     monkeypatch.setattr(AltTextGenerator, "generate_alt_text", generate)
 
-    app = analyze_page()
+    app = analyze_page(AppTest.from_file(str(APP)).run())
 
     assert not app.exception
     assert sorted(calls) == [images[0].url, images[1].url]
@@ -85,7 +92,7 @@ def test_website_bounds_generation_and_shows_failures_and_alt_attributes(
     assert app.get("download_button")
 
 
-def test_new_upload_clears_previous_draft_and_context_changes_keep_original(
+def test_upload_draft_tracks_submitted_context_and_clears_on_new_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def make_upload(file_id: str, color: str) -> UploadedFile:
@@ -103,25 +110,33 @@ def test_new_upload_clears_previous_draft_and_context_changes_keep_original(
 
     def generate(self: AltTextGenerator, image: PreparedImage, *, context: str) -> str:
         submitted.append((image.content, context))
-        return "Fertiger Entwurf"
+        return f"Entwurf für {context}"
 
     monkeypatch.setattr(AltTextGenerator, "generate_alt_text_for_image", generate)
 
     app = AppTest.from_file(str(APP)).run()
     app.text_area[0].set_value("Alter Kontext")
     app.button(key="generate_upload").click().run()
-    assert [message.value for message in app.success] == ["Fertiger Entwurf"]
+    assert [message.value for message in app.success] == ["Entwurf für Alter Kontext"]
     assert submitted == [(uploaded.getvalue(), "Alter Kontext")]
 
     app.text_area[0].set_value("Neuer Kontext").run()
     assert any("Kontext wurde geändert" in message.value for message in app.info)
     assert any(message.value == "Alter Kontext" for message in app.text)
+    assert [message.value for message in app.success] == ["Entwurf für Alter Kontext"]
+    assert len(submitted) == 1
+
+    app.button(key="regen_upload").click().run()
+    assert [message.value for message in app.success] == ["Entwurf für Neuer Kontext"]
+    assert not app.info
+    assert submitted[-1] == (uploaded.getvalue(), "Neuer Kontext")
 
     uploaded = make_upload("second", "green")
     app.run()
     assert not app.exception
     assert not app.success
-    assert all(message.value != "Alter Kontext" for message in app.text)
+    assert all(message.value != "Neuer Kontext" for message in app.text)
+    assert len(submitted) == 2
 
 
 def test_tiff_upload_uses_the_same_resized_image_for_preview_and_generation(

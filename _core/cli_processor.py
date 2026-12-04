@@ -187,9 +187,7 @@ class BatchProcessor:
     ) -> list[ImageResult]:
         """Scrape images from a webpage and generate alt texts."""
         images = WebScraper().scrape_page(url)
-        if not images:
-            return []
-        return self._process_parallel(images, progress_callback, max_workers)
+        return self._process_parallel(images or [], progress_callback, max_workers)
 
     def process_websites_from_file(
         self,
