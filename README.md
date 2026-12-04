@@ -1,30 +1,29 @@
 # Alt-Text-Generator KTZH
 
-**Automagically generate German alt texts for web images using AI.**
+**Automagically generate German alt text for web images using AI.**
 
 ![GitHub License](https://img.shields.io/github/license/machinelearningzh/alt-text-generator)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://github.com/machinelearningzh/alt-text-generator)
 [![GitHub Stars](https://img.shields.io/github/stars/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/issues)
-[![GitHub Pull Requests](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator.svg)](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator)
-[![Current Version](https://img.shields.io/badge/version-0.1.0-green.svg)](https://github.com/statistikZH/alt-text-generator)
+[![GitHub Pull Requests](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/pulls)
+[![Current Version](https://img.shields.io/badge/version-0.1.0-green.svg)](https://github.com/machinelearningZH/alt-text-generator)
 <a href="https://github.com/astral-sh/ruff"><img alt="linting - Ruff" class="off-glb" loading="lazy" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json"></a>
 
-![](_imgs/app_ui.png)
+![Screenshot of the Alt-Text-Generator Streamlit web interface](_imgs/app_ui.png)
 
 ## Features
 
-- **Streamlit Web App and CLI Tool**: Analyze images on HTTP(S) pages or provide an image directly
-- **AI-powered Alt-Text Generation**: German alt-text using LLMs via OpenRouter
-- **Context Analysis**: Considers image content, surrounding text (headings, paragraphs, captions) and existing alt-text
-- **Excel Export**: Export drafts, generation failures, and the status of the original alt attribute
-- **Parallel Processing**: Fast batch processing with configurable worker threads
-- **Multiple Image Formats**: JPEG, PNG, and WebP for web pages. Uploads and local CLI files also accept single-page TIFFs.
-- **Batch Processing of Multiple Web Pages**: CLI tool can process URL lists
+- **Web App and CLI**: Analyze images on HTTP(S) pages, upload an image in the Streamlit web app, or process single images and URL lists from the command line.
+- **AI-Powered German Alt Text**: Generates German alt-text drafts through OpenRouter.
+- **Context-Aware**: Uses image content, surrounding page text (headings, captions, paragraphs), and any existing `alt` attribute.
+- **Excel and JSON Export**: Exports drafts, generation failures, and the status of each original `alt` attribute (missing, empty, or present).
+- **Parallel Processing**: Processes multiple images concurrently with a configurable number of parallel workers.
+- **Multiple Image Formats**: Web scraping supports JPEG, PNG, and WebP. Web uploads also accept single-page TIFF, and the CLI accepts JPEG, PNG, WebP, GIF, and single-page TIFF.
 
 ## Installation
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.12 or later.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.12 or later:
 
 ```bash
 git clone https://github.com/machinelearningZH/alt-text-generator.git
@@ -34,229 +33,118 @@ uv sync
 
 ## Configuration
 
-Configure the **environment variables**:
-
-- The app automatically loads environment variables from `.env` or the configured path in `config.yaml`
-- Set your OpenRouter API key:
+Set your OpenRouter API key as an environment variable:
 
 ```bash
 export OPENROUTER_API_KEY="your_api_key_here"
 ```
 
-Or create a `.env` file in the project root:
+Or place it in a `.env` file in the project root (the path is configurable via `env_file` in `config.yaml`):
 
-```
+```dotenv
 OPENROUTER_API_KEY=your_api_key_here
 ```
 
-Set `llm.default_model` in `config.yaml` to choose the OpenRouter model. A completion that hits the token limit is retried once when `llm.retry_max_tokens` is greater than `llm.max_tokens`. The same file controls download limits, how much page context is sent, and how many images the web interface processes per page. Application diagnostics are emitted as JSON on stderr.
+Other settings live in `config.yaml`:
 
-Images are checked before inference. Large images are resized to the configured limits, single-page TIFFs are converted to WebP, and animated images use their first frame.
+- **Model and retries**: `llm.default_model` selects the OpenRouter model. If a response is cut off by the token limit (`llm.max_tokens`), it is retried once with `llm.retry_max_tokens` (when set higher).
+- **Limits and context**: Controls download size limits, how much surrounding page text is sent, and the maximum number of images processed per page in the web interface (`ui.max_page_images`).
+- **Image preparation**: Images are validated and resized to the configured limits before being sent to the AI model. Single-page TIFFs are converted to WebP, and animated images use their first frame.
+- **Logging**: Application logs are written as JSON to `stderr`.
 
 ## Usage
 
-> [!WARNING]  
-> Images and their context are sent to [OpenRouter](https://openrouter.ai/) for processing by the configured model provider. Submit only non-sensitive information.
+> [!WARNING]
+> Images and their surrounding text are sent to [OpenRouter](https://openrouter.ai/) for processing by the configured AI provider. Submit only non-sensitive, public information.
 
 ### Streamlit Web Interface
 
-1. Start the Streamlit app:
+Start the web app locally:
 
 ```bash
 uv run streamlit run main.py --server.address 127.0.0.1
 ```
 
-2. Open http://localhost:8501. Run the web interface locally or give access only to trusted users. The server fetches supplied pages and the image URLs they contain. Download limits apply to the final HTTP response after redirects.
+You can also run `make run` (supports `HOST` and `PORT`, defaulting to `127.0.0.1:8501`).
+
+Open <http://localhost:8501> in your browser. Run the web interface locally or restrict access to trusted users: the server fetches the supplied web pages and the image URLs they reference. Download limits apply to the final HTTP response after redirects.
 
 ### Command-Line Interface
 
-The CLI provides various processing capabilities with four main commands:
+Run the CLI with the convenience wrapper `./generate-alt-text-cli`, directly with `uv run python _cli/cli.py`, or via `make cli CLI_ARGS="..."`.
 
-#### Commands Overview
-
-**Using the convenience script (recommended):**
+#### Quick Examples
 
 ```bash
-# Generate alt-text for a single image
-./generate-alt-text-cli single image.jpg
+# Single local file or image URL
+./generate-alt-text-cli single photo.jpg --context "Swiss building in Zurich from 2025"
 
-# Process multiple images from URL list of images
-./generate-alt-text-cli batch urls.txt --output results.json
+# List of image URLs from a text file
+./generate-alt-text-cli batch _cli/sample_image_urls.txt --output results.json
 
-# Process all images from a webpage
+# All supported images on a webpage
 ./generate-alt-text-cli scrape https://example.com --output webpage_images.xlsx --format excel
 
-# Batch process images from multiple webpages
-./generate-alt-text-cli websites website_urls.txt --output all_websites.xlsx --format excel
+# Multiple webpages from a text file
+./generate-alt-text-cli websites _cli/sample_website_urls.txt --output all_websites.xlsx --format excel
 ```
 
-**Direct usage with uv:**
+#### Commands
 
-```bash
-uv run python _cli/cli.py single image.jpg --context "Swiss building in Zurich from 2025"
-uv run python _cli/cli.py batch urls.txt --workers 10 --output results.json
-```
+- **`single <image>`**: Generate alt text for one local image path, local `file://` URI, or HTTP(S) image URL (also accepts GIF and single-page TIFF).
+  - `--context`, `-c`: Additional context for the image (default: empty).
+  - `--alt-text`, `-a`: Existing alt text to improve. Omit this flag when there is no `alt` attribute, or pass `--alt-text ""` for an explicitly empty `alt=""` attribute.
+- **`batch <file>`**: Process image URLs listed one per line in a text file (blank lines and lines starting with `#` are ignored).
+  - `--context`, `-c`: Additional context applied to all images (default: empty).
+  - Supports the shared batch options below.
+- **`scrape <url>`**: Scrape and process all supported images found on a webpage.
+  - Supports the shared batch options below.
+- **`websites <file>`**: Scrape and process images from multiple webpage URLs listed one per line in a text file (blank lines and `#` comments are ignored).
+  - Supports the shared batch options below.
 
-#### Detailed Command Reference
+#### Shared Batch Options (`batch`, `scrape`, `websites`)
 
-##### `single` - Process a Single Image
+- `--workers`, `-w`: Number of parallel workers (default: `llm.max_workers` in `config.yaml`).
+- `--output`, `-o`: Path to write the exported results.
+- `--format`, `-f`: Output format: `json` or `excel` (default: `json`).
 
-Generate alt text for a single image file or URL.
-
-```bash
-./generate-alt-text-cli single <image> [options]
-```
-
-**Arguments:**
-
-- `image` (required): Local image path, local `file://` URI, or HTTP(S) image URL. This command also accepts GIF.
-
-**Options:**
-
-- `--context`, `-c`: Additional context information for the image (default: empty)
-- `--alt-text`, `-a`: Existing alt text to improve upon. Omit this flag when there is no `alt` attribute, or pass `--alt-text ""` for an explicitly empty attribute.
-
-**Examples:**
-
-```bash
-./generate-alt-text-cli single photo.jpg
-./generate-alt-text-cli single https://example.com/image.png --context "Swiss building in Zurich from 2025"
-./generate-alt-text-cli single image.jpg --alt-text "Old description" --context "Swiss building in Zurich from 2025"
-```
-
-##### `batch` - Process Multiple Images from URL List
-
-Process multiple images from a text file containing image URLs.
-
-```bash
-./generate-alt-text-cli batch <file> [options]
-```
-
-**Arguments:**
-
-- `file` (required): Text file containing image URLs (one per line)
-
-**Options:**
-
-- `--context`, `-c`: Additional context for all images (default: empty)
-- `--workers`, `-w`: Number of parallel workers (default: configured max_workers)
-- `--output`, `-o`: Output file for results
-- `--format`, `-f`: Output format, choices: `json`, `excel` (default: json)
-
-**Examples:**
-
-```bash
-./generate-alt-text-cli batch image_urls.txt
-./generate-alt-text-cli batch urls.txt --output results.json --workers 5
-./generate-alt-text-cli batch urls.txt --context "Participants of an administration meeting" --format excel
-```
-
-##### `scrape` - Process Images from a Webpage
-
-Scrape and process all images found on a specific webpage.
-
-```bash
-./generate-alt-text-cli scrape <url> [options]
-```
-
-**Arguments:**
-
-- `url` (required): URL of the webpage to scrape for images
-
-**Options:**
-
-- `--workers`, `-w`: Number of parallel workers (default: configured max_workers)
-- `--output`, `-o`: Output file for results
-- `--format`, `-f`: Output format, choices: `json`, `excel` (default: json)
-
-**Examples:**
-
-```bash
-./generate-alt-text-cli scrape https://example.com
-./generate-alt-text-cli scrape https://example.com --output webpage_images.xlsx --format excel
-./generate-alt-text-cli scrape https://example.com --workers 8 --output results.json
-```
-
-##### `websites` - Process Multiple Websites
-
-Process images from multiple websites listed in a text file.
-
-```bash
-./generate-alt-text-cli websites <file> [options]
-```
-
-**Arguments:**
-
-- `file` (required): Text file containing website URLs (one per line)
-
-**Options:**
-
-- `--workers`, `-w`: Number of parallel workers (default: configured max_workers)
-- `--output`, `-o`: Output file for results
-- `--format`, `-f`: Output format, choices: `json`, `excel` (default: json)
-
-**Examples:**
-
-```bash
-./generate-alt-text-cli websites website_urls.txt
-./generate-alt-text-cli websites sites.txt --output all_websites.xlsx --format excel
-./generate-alt-text-cli websites urls.txt --workers 4 --output combined_results.json
-```
-
-Batch reports distinguish missing and empty `alt` attributes and include rows where no draft was generated. The CLI exits with status 1 if a command generates no drafts, even when an output report was written.
-
-## Project Architecture
-
-The project is organized into several core modules:
-
-- **`_core/`**: Core functionality modules
-
-  - `cli_processor.py`: Parallel processing of multiple images or web pages
-  - `llm_processing.py`: AI-powered alt-text generation using OpenRouter
-  - `web_scraper.py`: Web page analysis and image extraction
-  - `exporter.py`: Export functionality (Excel, JSON)
-  - `models.py`: Data models for image information
-  - `config.py`: Configuration management
-  - `logger.py`: Logging utilities
-  - `prompts.py`: AI prompts for alt-text generation
-  - `utils.py`: Utility functions
-  - `app_info.py`: Configure UI text
-  - `sample_urls.py`: Configure example URLs
-
-- **`_cli/`**: Command-line interface
-
-  - `cli.py`: Main CLI application
-
-- **`_tests/`**: Test suite
-- **`main.py`**: Streamlit web app
-- **`config.yaml`**: Application configuration
-- **`generate-alt-text-cli`**: Convenience script for CLI usage
+Batch reports distinguish missing and empty `alt` attributes and include rows where no draft could be generated. The CLI exits with status `1` if a command produces no drafts, even when an output file was written.
 
 ## Project Information
 
-This tool was developed for the cantonal administration to help content creators generate accessible alt-texts for web content. It is designed to create drafts for German alt-texts that comply with web accessibility standards.
+This tool was developed for the cantonal administration of Zurich to help content creators draft accessible German alt text for web images in line with web accessibility standards.
 
 ## Project Team
 
-- **Simone Luchetta, Hannes Weber** - [Team Informationszugang & Dialog, Staatskanzlei](https://www.zh.ch/de/staatskanzlei/digitale-verwaltung/team.html)
-- **Céline Colombo** - [Koordinationsstelle Teilhabe, Amt für Statistik und Daten](https://www.zh.ch/de/politik-staat/teilhabe.html)
-- **Chantal Amrhein**, **Patrick Arnecke** – [Amt für Statistik und Daten, Team Data](https://www.zh.ch/de/direktion-der-justiz-und-des-innern/amt-fuer-statistik-und-daten.html)
+- **Simone Luchetta, Hannes Weber** – [Team Informationszugang & Dialog, Staatskanzlei](https://www.zh.ch/de/staatskanzlei/digitale-verwaltung/team.html)
+- **Céline Colombo** – [Koordinationsstelle Teilhabe, Amt für Statistik und Daten](https://www.zh.ch/de/politik-staat/teilhabe.html)
+- **Chantal Amrhein, Jonas Egloff, Patrick Arnecke** – [Amt für Statistik und Daten, Team Data](https://www.zh.ch/de/direktion-der-justiz-und-des-innern/amt-fuer-statistik-und-daten.html)
 
-Thanks to **Corinna Grobe**, **Thomas Hofer** and **Roger Zedi** for their valuable contributions.
+Thanks to **Corinna Grobe**, **Thomas Hofer**, and **Roger Zedi** for their valuable contributions.
 
 ## Feedback and Contributing
 
 We welcome feedback and contributions! [Email us](mailto:datashop@statistik.zh.ch) or open an issue or pull request.
 
-### Development Setup
+### Development and Testing
 
-We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting.
-
-### Running Tests
+We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting and `pytest` for tests:
 
 ```bash
 uv run pytest
 ```
+
+Or use the `Makefile` targets:
+
+```bash
+make test          # Run pytest
+make lint          # Run Ruff lint checks
+make format        # Format Python files with Ruff
+make check         # Run lint, format-check, and test
+```
+
+> [!NOTE]
+> The Ruff `Makefile` targets require `ruff` to be installed in the `uv` environment or available on your `PATH`.
 
 ## License
 

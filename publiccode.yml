@@ -38,10 +38,10 @@ description:
     documentation: https://github.com/machinelearningZH/alt-text-generator/blob/main/README.md
     features:
       - LLM
-      - Context-Aware Anaysis
+      - Context-Aware Analysis
       - Bildbeschreibung
       - Web Scraping
-      - multi-format
+      - Multi-Format
 legal:
   license: MIT
 maintenance:
