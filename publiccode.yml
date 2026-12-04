@@ -2,7 +2,8 @@ publiccodeYmlVersion: 0.5.0
 name: Alt-Text-Generator
 applicationSuite: Accessibility & Language Simplification
 url: https://github.com/machinelearningZH/alt-text-generator
-releaseDate: 2025-08-07
+softwareVersion: "0.2.0"
+releaseDate: 2026-12-04
 platforms:
   - web
   - windows

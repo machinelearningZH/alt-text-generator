@@ -16,7 +16,7 @@ exclude-newer-span = "P7D"
 
 [[package]]
 name = "alt-text-generator"
-version = "0.1.0"
+version = "0.2.0"
 source = { virtual = "." }
 dependencies = [
     { name = "beautifulsoup4" },
