@@ -1,16 +1,22 @@
-import streamlit as st
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from _core.logger import get_logger
-from _core.web_scraper import WebScraper
-from _core.llm_processing import AltTextGenerator
-from _core.exporter import ExcelExporter
-from _core.config import config
-from _core.sample_urls import SAMPLE_URLS
+
+import streamlit as st
+from streamlit.runtime.uploaded_file_manager import UploadedFile
+
 from _core.app_info import APP_INFO
-from _core.models import ImageInfo
-import re
-import tempfile
-import os
+from _core.config import config
+from _core.exporter import ExcelExporter
+from _core.image_upload import (
+    ImagePixelLimitError,
+    ImagePreparationError,
+    MultiPageTiffError,
+    PreparedImage,
+    prepare_image,
+)
+from _core.llm_processing import AltTextGenerator
+from _core.logger import get_logger
+from _core.sample_urls import SAMPLE_URLS
+from _core.web_scraper import WebScraper
 
 st.set_page_config(
     page_title=config["app_name"],
@@ -31,28 +37,28 @@ if "processed_url" not in st.session_state:
 if "ai_generator" not in st.session_state:
     try:
         st.session_state.ai_generator = AltTextGenerator()
-    except ValueError as e:
-        st.error(f"❌ API-Konfigurationsfehler: {str(e)}")
+    except ValueError:
+        st.error(
+            "❌ API-Konfigurationsfehler. Prüfe den OpenRouter-API-Schlüssel und die Einstellungen."
+        )
         st.stop()
 
 
-def display_image_safely(image_url: str):
-    """Try to display an image, if it fails, show the URL."""
+def display_image_safely(image: str | bytes) -> None:
+    """Display a preview when Streamlit can render the image."""
     try:
-        st.image(image_url, width=config["ui"]["image_display_width"])
-    except Exception as e:
-        logger.warning(f"Could not display image {image_url}: {e}")
-        # If image loading fails, show URL as a fallback
-        st.markdown(f"🖼️ **Bild-URL (konnte nicht geladen werden):** {image_url}")
+        st.image(image, width=config["ui"]["image_display_width"])
+    except Exception:
+        logger.exception("Could not show image preview")
+        st.caption("Die Bildvorschau konnte nicht angezeigt werden.")
 
 
-def regenerate_alt_text(image_index: int):
+def regenerate_alt_text(image_index: int) -> None:
     """Regenerate alt text for a specific image."""
     if 0 <= image_index < len(st.session_state.images):
         image = st.session_state.images[image_index]
 
         with st.spinner(f"Erstelle neuen Alt-Text für Bild {image_index + 1}..."):
-            logger.info(f"Regenerating alt text for image: {image.url}")
             new_alt_text = st.session_state.ai_generator.generate_alt_text(image)
 
             if new_alt_text:
@@ -65,131 +71,116 @@ def regenerate_alt_text(image_index: int):
                 )
 
 
-def process_uploaded_image(uploaded_file, context_text: str = ""):
+def process_uploaded_image(image: PreparedImage, context_text: str) -> None:
     """Process an uploaded image and generate alt text."""
-    try:
-        # Create a temporary file to save the uploaded image
-        with tempfile.NamedTemporaryFile(
-            delete=False, suffix=f".{uploaded_file.name.split('.')[-1]}"
-        ) as temp_file:
-            temp_file.write(uploaded_file.getvalue())
-            temp_file_path = temp_file.name
-
-        # Create file:// URL for the temporary file
-        file_url = f"file://{temp_file_path}"
-
-        # Create ImageInfo object
-        image_info = ImageInfo(
-            url=file_url,
-            alt_text="",  # No existing alt text for uploaded images
-            context=context_text,
+    with st.spinner("Erstelle Alt-Text für das hochgeladene Bild..."):
+        alt_text = st.session_state.ai_generator.generate_alt_text_for_image(
+            image, context=context_text.strip()
         )
+    if not alt_text:
+        st.error("❌ Fehler beim Erstellen des Alt-Texts")
+        return
 
-        # Generate alt text
-        with st.spinner("Erstelle Alt-Text für das hochgeladene Bild..."):
-            logger.info(f"Generating alt text for uploaded image: {uploaded_file.name}")
-            alt_text = st.session_state.ai_generator.generate_alt_text(image_info)
+    st.session_state.uploaded_alt_text = alt_text
+    st.session_state.uploaded_alt_context = context_text.strip()
+    st.rerun()
 
-        # Clean up temporary file
-        try:
-            os.unlink(temp_file_path)
-        except Exception as e:
-            logger.warning(f"Could not delete temporary file {temp_file_path}: {e}")
 
-        return alt_text
-
-    except Exception as e:
-        logger.error(f"Error processing uploaded image {uploaded_file.name}: {str(e)}")
+def get_uploaded_image(uploaded_file: UploadedFile | None) -> PreparedImage | None:
+    """Prepare the current upload and clear drafts from previous files."""
+    upload_id = uploaded_file.file_id if uploaded_file is not None else None
+    if st.session_state.get("upload_id") != upload_id:
+        st.session_state.upload_id = upload_id
+        st.session_state.pop("prepared_upload", None)
+        st.session_state.pop("uploaded_alt_text", None)
+        st.session_state.pop("uploaded_alt_context", None)
+    if uploaded_file is None:
         return None
+    if "prepared_upload" in st.session_state:
+        return st.session_state.prepared_upload
+    if uploaded_file.size > config["images"]["max_download_bytes"]:
+        st.error("❌ Das Bild überschreitet die maximale Dateigrösse.")
+        return None
+    if uploaded_file.size == 0:
+        st.error("❌ Die hochgeladene Datei ist leer.")
+        return None
+    try:
+        image = prepare_image(uploaded_file.getvalue())
+    except MultiPageTiffError:
+        st.error(
+            "❌ Mehrseitige TIFF-Dateien werden nicht unterstützt. Lade eine einzelne Seite hoch."
+        )
+        return None
+    except ImagePixelLimitError:
+        st.error("❌ Das Bild überschreitet die zulässige Pixelanzahl.")
+        return None
+    except ImagePreparationError:
+        logger.warning("Could not prepare uploaded image", exc_info=True)
+        st.error("❌ Die Datei konnte nicht als unterstütztes Bild gelesen werden.")
+        return None
+    st.session_state.prepared_upload = image
+    return image
 
 
-def process_url(url: str):
-    """Process the URL and extract images."""
-    # Clear previous results
+def process_url(url: str) -> None:
+    """Extract images from a page and generate drafts for up to the configured limit."""
     st.session_state.images = []
     st.session_state.processed_url = ""
+    st.session_state.pop("images_found", None)
 
-    # Initialize scraper
-    scraper = WebScraper()
-
-    # Progress tracking
-    progress_bar = st.progress(0)
+    progress_bar = st.progress(20)
     status_text = st.empty()
-
+    status_text.text("📄 Analysiere Webseite...")
     try:
-        # Step 1: Validate URL
-        status_text.text("🔍 Überprüfe URL...")
-        progress_bar.progress(10)
-
-        if not scraper.validate_url(url):
+        images = WebScraper().scrape_page(url)
+        if images is None:
             st.error(
                 "❌ URL ist nicht gültig, erreichbar oder gibt keinen HTML-Inhalt zurück."
             )
             return
-
-        # Step 2: Scrape images
-        status_text.text("📄 Analysiere Webseite...")
-        progress_bar.progress(30)
-
-        images = scraper.scrape_page(url)
         if not images:
             st.warning("⚠️ Keine unterstützten Bilder auf der Webseite gefunden.")
             return
 
-        # Step 3: Generate alt texts
-        status_text.text("Erstelle Alt-Texte...")
-
+        images_found = len(images)
+        images = images[: config["ui"]["max_page_images"]]
         total_images = len(images)
-        completed_count = 0
+        status_text.text("Erstelle Alt-Texte...")
+        generate = st.session_state.ai_generator.generate_alt_text
 
-        # Use ThreadPoolExecutor for parallel processing
         with ThreadPoolExecutor(max_workers=config["llm"]["max_workers"]) as executor:
-            # Submit all tasks
             future_to_image = {
-                executor.submit(
-                    st.session_state.ai_generator.generate_alt_text, image
-                ): (i, image)
-                for i, image in enumerate(images)
+                executor.submit(generate, image): image for image in images
             }
-
-            # Process completed tasks
-            for future in as_completed(future_to_image):
-                i, image = future_to_image[future]
-                completed_count += 1
-
-                progress = 30 + (60 * completed_count / total_images)
-                progress_bar.progress(int(progress))
+            for completed, future in enumerate(as_completed(future_to_image), start=1):
+                progress_bar.progress(20 + 80 * completed // total_images)
                 status_text.text(
-                    f"Erstelle Alt-Text für Bild {completed_count}/{total_images}..."
+                    f"Erstelle Alt-Text für Bild {completed}/{total_images}..."
                 )
-
                 try:
-                    alt_text = future.result()
-                    if alt_text:
-                        image.suggested_alt_text = alt_text
-                except Exception as e:
-                    logger.error(f"Error generating alt text for image {i}: {str(e)}")
+                    future_to_image[future].suggested_alt_text = future.result() or ""
+                except Exception:
+                    logger.exception("Unexpected failure generating alt text")
 
-        # Step 4: Complete
-        progress_bar.progress(100)
-        status_text.text("✅ Fertig!")
-
-        # Save results
         st.session_state.images = images
         st.session_state.processed_url = url
+        st.session_state.images_found = images_found
 
-        # Clear progress indicators
+        generated = sum(bool(image.suggested_alt_text) for image in images)
+        if generated == total_images:
+            st.success(f"✅ {generated} von {total_images} Alt-Texten erstellt.")
+        elif generated:
+            st.warning(f"⚠️ {generated} von {total_images} Alt-Texten erstellt.")
+        else:
+            st.error(
+                f"❌ Für keines der {total_images} analysierten Bilder wurde ein Alt-Text erstellt."
+            )
+    finally:
         progress_bar.empty()
         status_text.empty()
 
-        st.success(f"🎉 {len(images)} Bilder erfolgreich analysiert!")
 
-    except Exception as e:
-        st.error(f"❌ Fehler beim Verarbeiten der URL: {str(e)}")
-        logger.error(f"Error processing URL {url}: {str(e)}")
-
-
-def main():
+def main() -> None:
     """Main application function."""
 
     with st.sidebar:
@@ -220,27 +211,40 @@ def main():
 
         # Process button
         if st.button("🔍 Webseite analysieren", type="primary"):
-            if url:
-                process_url(url)
+            if url.strip():
+                process_url(url.strip())
             else:
                 st.error("Bitte gib eine URL ein.")
 
         # Display results for website analysis
         if st.session_state.images:
-            st.markdown(f"**Analysierte URL:** {st.session_state.processed_url}")
-            st.markdown(f"**Gefundene Bilder:** {len(st.session_state.images)}")
-
-            # Export button
-            exporter = ExcelExporter()
-            excel_data = exporter.create_file(st.session_state.images)
-            filename = exporter.get_filename()
-
-            st.download_button(
-                label="📊 Als Excel exportieren",
-                data=excel_data.getvalue(),
-                file_name=filename,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            images = st.session_state.images
+            analyzed = len(images)
+            generated = sum(bool(image.suggested_alt_text) for image in images)
+            images_found = st.session_state.get("images_found", analyzed)
+            st.link_button(
+                "Analysierte Webseite öffnen", st.session_state.processed_url
             )
+            st.markdown(
+                f"**Erstellt:** {generated} | **Fehlgeschlagen:** {analyzed - generated}"
+            )
+            if images_found > analyzed:
+                st.warning(
+                    f"{images_found} Bilder gefunden. Die ersten {analyzed} wurden analysiert."
+                )
+
+            exporter = ExcelExporter()
+            try:
+                with exporter.create_file(images) as excel_data:
+                    st.download_button(
+                        label="📊 Als Excel exportieren",
+                        data=excel_data.getvalue(),
+                        file_name=exporter.get_filename(),
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+            except (OSError, TypeError, ValueError):
+                logger.exception("Could not create the Excel download")
+                st.error("❌ Der Excel-Export konnte nicht erstellt werden.")
 
             st.divider()
 
@@ -258,28 +262,17 @@ def main():
                             regenerate_alt_text(i)
 
                     with col2:
-                        # Create a link to the CMS URL if applicable
-                        # Uncomment the following lines if you have a CMS link prefix configured
-                        # config["cms"]["link_prefix"] should be defined in your config
-                        # cms_url = image.url.replace(
-                        #     "https://www.zh.ch", config["cms"]["link_prefix"]
-                        # )
-                        # # Find and split on image file extensions
-                        # match = re.search(
-                        #     r"\.(jpg|jpeg|png|webp)", cms_url, re.IGNORECASE
-                        # )
-                        # if match:
-                        #     extension = match.group(0)
-                        #     cms_url = cms_url.split(extension)[0] + extension
-                        # st.markdown(f"[**Bild-URL im CMS**]({cms_url})")
-
-                        st.markdown(f"[**Bild-URL auf Webseite**]({image.url})")
+                        st.link_button("Bild-URL auf Webseite öffnen", image.url)
 
                         st.markdown("**Aktueller Alt-Text:**")
                         if image.alt_text:
                             st.info(image.alt_text)
+                        elif image.alt_text == "":
+                            st.warning(
+                                'Leeres alt-Attribut (alt=""). Prüfe, ob das Bild dekorativ ist.'
+                            )
                         else:
-                            st.warning("Kein Alt-Text vorhanden")
+                            st.warning("Kein Alt-Text vorhanden (alt-Attribut fehlt)")
 
                         st.markdown("**KI-generierter Alt-Text (Deutsch):**")
                         if image.suggested_alt_text:
@@ -305,8 +298,8 @@ def main():
         # File upload
         uploaded_file = st.file_uploader(
             "📁 Bild auswählen",
-            type=["png", "jpg", "jpeg", "webp"],
-            help="Unterstützte Formate: PNG, JPG, JPEG, WebP",
+            type=["png", "jpg", "jpeg", "webp", "tif", "tiff"],
+            help="Unterstützte Formate: PNG, JPEG, WebP und einseitiges TIFF",
         )
 
         # Optional context input
@@ -318,47 +311,39 @@ def main():
         )
 
         # Process uploaded image
-        if uploaded_file is not None:
+        prepared_image = get_uploaded_image(uploaded_file)
+        if prepared_image is not None:
             col1, col2 = st.columns([1, 2])
 
             with col1:
                 st.markdown("### Hochgeladenes Bild")
-                st.image(uploaded_file, width=config["ui"]["image_display_width"])
+                display_image_safely(prepared_image.content)
 
                 # Generate button
                 if st.button(
                     "🤖 Alt-Text erstellen", type="primary", key="generate_upload"
                 ):
-                    alt_text = process_uploaded_image(uploaded_file, context_text)
-
-                    if alt_text:
-                        st.session_state.uploaded_alt_text = alt_text
-                        st.success("✅ Alt-Text erfolgreich erstellt!")
-                        st.rerun()
-                    else:
-                        st.error("❌ Fehler beim Erstellen des Alt-Texts")
+                    process_uploaded_image(prepared_image, context_text)
 
             with col2:
                 st.markdown("### Ergebnis")
 
-                if hasattr(st.session_state, "uploaded_alt_text"):
+                if st.session_state.get("uploaded_alt_text"):
+                    used_context = st.session_state.get("uploaded_alt_context", "")
+                    if context_text.strip() != used_context:
+                        st.info(
+                            "Der Kontext wurde geändert. Mit «Neu erstellen» kann der Entwurf aktualisiert werden."
+                        )
                     st.markdown("**KI-generierter Alt-Text (Deutsch):**")
                     st.success(st.session_state.uploaded_alt_text)
 
                     # Option to regenerate
                     if st.button("🔄 Neu erstellen", key="regen_upload"):
-                        alt_text = process_uploaded_image(uploaded_file, context_text)
+                        process_uploaded_image(prepared_image, context_text)
 
-                        if alt_text:
-                            st.session_state.uploaded_alt_text = alt_text
-                            st.success("✅ Neuer Alt-Text erstellt!")
-                            st.rerun()
-                        else:
-                            st.error("❌ Fehler beim Erstellen des Alt-Texts")
-
-                if context_text:
-                    with st.expander("📝 Verwendeter Kontext"):
-                        st.text(context_text)
+                    if used_context:
+                        with st.expander("📝 Verwendeter Kontext"):
+                            st.text(used_context)
 
 
 if __name__ == "__main__":

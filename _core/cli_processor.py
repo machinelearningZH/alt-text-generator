@@ -1,382 +1,293 @@
 import json
-from pathlib import Path
-from typing import List, Dict, Optional, Callable, Any
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from io import BytesIO
+from pathlib import Path
+from typing import NotRequired, TypedDict
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
 from .config import config
-from .logger import get_logger
-from .models import ImageInfo
+from .exporter import ExcelExporter, write_literal_workbook
 from .llm_processing import AltTextGenerator
+from .logger import get_logger
+from .models import ImageInfo, describe_alt_status
 from .web_scraper import WebScraper
-from .exporter import ExcelExporter
 
 logger = get_logger(__name__)
+
+
+class ImageResult(TypedDict):
+    """Result of attempting alt-text generation for a single image."""
+
+    url: str
+    context: str
+    original_alt_text: str | None
+    alt_status: str
+    generated_alt_text: str | None
+    success: bool
+    error: NotRequired[str]
+    source_website: NotRequired[str]
+    website_order: NotRequired[int]
+
+
+def _create_result(
+    image: ImageInfo, generated_alt_text: str | None = None, *, error: str | None = None
+) -> ImageResult:
+    result: ImageResult = {
+        "url": image.url,
+        "context": image.context,
+        "original_alt_text": image.alt_text,
+        "alt_status": describe_alt_status(image.alt_text),
+        "generated_alt_text": generated_alt_text,
+        "success": bool(generated_alt_text),
+    }
+    if error is not None:
+        result["error"] = error
+    return result
+
+
+def _read_url_list(file_path: str) -> list[str]:
+    try:
+        with Path(file_path).open(encoding="utf-8") as url_file:
+            lines = (line.strip() for line in url_file)
+            return [line for line in lines if line and not line.startswith("#")]
+    except (OSError, UnicodeError) as error:
+        logger.error("Could not read URL list (%s)", type(error).__name__)
+        return []
 
 
 class BatchProcessor:
     """Handles batch processing of images for alt text generation."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the batch processor."""
         self.generator = AltTextGenerator()
         self.max_workers = config["llm"]["max_workers"]
 
-    def _create_result_dict(
-        self, 
-        url: str, 
-        context: str = "", 
-        original_alt_text: str = "", 
-        generated_alt_text: Optional[str] = None, 
-        error: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """Create a standardized result dictionary."""
-        return {
-            "url": url,
-            "context": context,
-            "original_alt_text": original_alt_text,
-            "generated_alt_text": generated_alt_text,
-            "success": generated_alt_text is not None,
-            **({"error": error} if error else {})
-        }
-
     def _process_parallel(
         self,
-        items: List[Any],
-        processor_func: Callable,
-        progress_callback: Optional[Callable] = None,
-        max_workers: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-        """Generic parallel processing function."""
-        if not items:
+        images: list[ImageInfo],
+        progress_callback: Callable[[ImageInfo, bool, str | None], None] | None,
+        max_workers: int | None,
+    ) -> list[ImageResult]:
+        """Report completions as they finish and return results in input order."""
+        if not images:
             return []
 
-        # Use configured max_workers if not specified
-        if max_workers is None:
-            max_workers = self.max_workers
-
-        results = []
-
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_item = {
-                executor.submit(processor_func, item): item for item in items
+        workers = self.max_workers if max_workers is None else max_workers
+        ordered_results: list[ImageResult | None] = [None] * len(images)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            indices = {
+                executor.submit(self.generator.generate_alt_text, image): index
+                for index, image in enumerate(images)
             }
-
-            for future in as_completed(future_to_item):
-                item = future_to_item[future]
+            for future in as_completed(indices):
+                index = indices[future]
+                image = images[index]
                 try:
-                    result = future.result()
-                    results.append(result)
-                    
-                    if progress_callback:
-                        if isinstance(item, str):
-                            # URL processing
-                            progress_callback(
-                                item, 
-                                result["success"], 
-                                result["generated_alt_text"]
-                            )
-                        else:
-                            # ImageInfo processing
-                            progress_callback(
-                                item, 
-                                result["success"], 
-                                result["generated_alt_text"]
-                            )
-                        
-                except Exception as e:
-                    # Create error result based on item type
-                    if isinstance(item, str):
-                        error_result = self._create_result_dict(
-                            url=item, 
-                            error=str(e)
-                        )
-                    else:
-                        error_result = self._create_result_dict(
-                            url=item.url,
-                            context=item.context,
-                            original_alt_text=item.alt_text,
-                            error=str(e)
-                        )
-                    
-                    results.append(error_result)
-                    
-                    if progress_callback:
-                        progress_callback(item, False, None)
+                    generated_alt_text = future.result()
+                except Exception as error:  # noqa: BLE001
+                    # A failed image must not interrupt the rest of the batch.
+                    result = _create_result(
+                        image, error=f"Image processing failed ({type(error).__name__})"
+                    )
+                else:
+                    result = _create_result(image, generated_alt_text)
+                ordered_results[index] = result
+                if progress_callback is not None:
+                    progress_callback(
+                        image, result["success"], result["generated_alt_text"]
+                    )
 
-        return results
+        return [result for result in ordered_results if result is not None]
 
     def process_single_image(
-        self, image_path_or_url: str, context: str = "", alt_text: str = ""
-    ) -> Dict[str, Any]:
-        """Process a single image and return result."""
-        # Handle local file paths
-        if Path(image_path_or_url).exists():
-            # Convert local file to absolute path, then to file:// URL for consistency
-            absolute_path = Path(image_path_or_url).resolve()
-            image_path_or_url = absolute_path.as_uri()
-
-        image_info = ImageInfo(
-            url=image_path_or_url, context=context, alt_text=alt_text
-        )
-
+        self, image_path_or_url: str, context: str = "", alt_text: str | None = None
+    ) -> ImageResult:
+        """Process a local image path, local file URI, or remote image URL."""
+        image = ImageInfo(url=image_path_or_url, context=context, alt_text=alt_text)
         try:
-            result = self.generator.generate_alt_text(image_info)
-            return self._create_result_dict(
-                url=image_path_or_url,
-                context=context,
-                original_alt_text=alt_text,
-                generated_alt_text=result
+            normalized_url = image.url.lower()
+            if normalized_url.startswith(("http://", "https://")):
+                return _create_result(image, self.generator.generate_alt_text(image))
+
+            local_input = image_path_or_url
+            if normalized_url.startswith("file://"):
+                uri = urlsplit(image.url)
+                local_input = url2pathname(uri.path)
+                if (
+                    uri.netloc.lower() not in {"", "localhost"}
+                    or uri.query
+                    or uri.fragment
+                    or local_input.startswith(("//", "\\\\"))
+                ):
+                    return _create_result(
+                        image, error="Only local file URLs are supported"
+                    )
+
+            local_path = Path(local_input)
+            if local_path.is_file():
+                image.url = local_path.resolve().as_uri()
+                max_bytes = config["images"].get("max_download_bytes", 20_971_520)
+                with local_path.open("rb") as image_file:
+                    image_bytes = image_file.read(max_bytes + 1)
+                if len(image_bytes) > max_bytes:
+                    return _create_result(
+                        image, error=f"Image exceeds the {max_bytes}-byte limit"
+                    )
+                generated_alt_text = self.generator.generate_alt_text_from_bytes(
+                    image_bytes, context=image.context, current_alt=image.alt_text
+                )
+            else:
+                generated_alt_text = self.generator.generate_alt_text(image)
+        except (OSError, ValueError) as error:
+            # Use the same failure result for local reads and generation failures.
+            return _create_result(
+                image, error=f"Image processing failed ({type(error).__name__})"
             )
-        except Exception as e:
-            return self._create_result_dict(
-                url=image_path_or_url,
-                context=context,
-                original_alt_text=alt_text,
-                error=str(e)
-            )
+
+        return _create_result(image, generated_alt_text)
 
     def process_url_list(
-        self, 
-        urls: List[str], 
-        context: str = "", 
-        max_workers: Optional[int] = None,
-        progress_callback: Optional[Callable[[str, bool, Optional[str]], None]] = None
-    ) -> List[Dict[str, Any]]:
+        self,
+        urls: list[str],
+        context: str = "",
+        max_workers: int | None = None,
+        progress_callback: Callable[[str, bool, str | None], None] | None = None,
+    ) -> list[ImageResult]:
         """Process multiple image URLs in parallel."""
-        
-        def process_single_url(url: str) -> Dict[str, Any]:
-            """Process a single URL and return result."""
-            image_info = ImageInfo(url=url, context=context)
-            alt_text = self.generator.generate_alt_text(image_info)
-            return self._create_result_dict(
-                url=url,
-                context=context,
-                generated_alt_text=alt_text
-            )
+        images = [ImageInfo(url=url, context=context) for url in urls]
 
-        return self._process_parallel(
-            items=urls,
-            processor_func=process_single_url,
-            progress_callback=progress_callback,
-            max_workers=max_workers
-        )
+        def report_progress(
+            image: ImageInfo, success: bool, alt_text: str | None
+        ) -> None:
+            if progress_callback is not None:
+                progress_callback(image.url, success, alt_text)
+
+        return self._process_parallel(images, report_progress, max_workers)
 
     def process_urls_from_file(
-        self, 
-        file_path: str, 
-        context: str = "", 
-        max_workers: Optional[int] = None,
-        progress_callback: Optional[Callable[[str, bool, Optional[str]], None]] = None
-    ) -> List[Dict[str, Any]]:
+        self,
+        file_path: str,
+        context: str = "",
+        max_workers: int | None = None,
+        progress_callback: Callable[[str, bool, str | None], None] | None = None,
+    ) -> list[ImageResult]:
         """Process multiple image URLs from a text file."""
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                urls = [
-                    line.strip()
-                    for line in f
-                    if line.strip() and not line.startswith("#")
-                ]
-        except FileNotFoundError:
-            logger.error(f"File not found: {file_path}")
-            return []
-
-        return self.process_url_list(urls, context, max_workers, progress_callback)
-
-    def scrape_and_process_webpage(
-        self, 
-        url: str, 
-        max_workers: Optional[int] = None,
-        progress_callback: Optional[Callable[[ImageInfo, bool, Optional[str]], None]] = None
-    ) -> List[Dict[str, Any]]:
-        """Scrape images from a webpage and generate alt texts."""
-        try:
-            scraper = WebScraper()
-            images = scraper.scrape_page(url)
-        except Exception as e:
-            logger.error(f"Failed to scrape webpage {url}: {str(e)}")
-            return []
-
-        if not images:
-            logger.warning(f"No images found on webpage: {url}")
-            return []
-
-        def process_image_info(image_info: ImageInfo) -> Dict[str, Any]:
-            """Process an ImageInfo object and return result."""
-            alt_text = self.generator.generate_alt_text(image_info)
-            return self._create_result_dict(
-                url=image_info.url,
-                context=image_info.context,
-                original_alt_text=image_info.alt_text,
-                generated_alt_text=alt_text
-            )
-
-        return self._process_parallel(
-            items=images,
-            processor_func=process_image_info,
-            progress_callback=progress_callback,
-            max_workers=max_workers
+        return self.process_url_list(
+            _read_url_list(file_path), context, max_workers, progress_callback
         )
 
+    def scrape_and_process_webpage(
+        self,
+        url: str,
+        max_workers: int | None = None,
+        progress_callback: Callable[[ImageInfo, bool, str | None], None] | None = None,
+    ) -> list[ImageResult]:
+        """Scrape images from a webpage and generate alt texts."""
+        images = WebScraper().scrape_page(url)
+        if not images:
+            return []
+        return self._process_parallel(images, progress_callback, max_workers)
+
     def process_websites_from_file(
-        self, 
-        file_path: str, 
-        max_workers: Optional[int] = None,
-        progress_callback: Optional[Callable[[str, int, int], None]] = None
-    ) -> List[Dict[str, Any]]:
-        """Process multiple websites from a text file and scrape images from each."""
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                urls = [
-                    line.strip()
-                    for line in f
-                    if line.strip() and not line.startswith("#")
-                ]
-        except FileNotFoundError:
-            logger.error(f"File not found: {file_path}")
-            return []
-
-        if not urls:
-            logger.warning(f"No valid URLs found in {file_path}")
-            return []
-
+        self,
+        file_path: str,
+        max_workers: int | None = None,
+        progress_callback: Callable[[str, int, int], None] | None = None,
+    ) -> list[ImageResult]:
+        """Process pages listed in a text file in their original order."""
+        urls = _read_url_list(file_path)
         all_results = []
-        total_urls = len(urls)
-        
-        for i, url in enumerate(urls, 1):
-            if progress_callback:
-                progress_callback(url, i, total_urls)
-            
+        for index, url in enumerate(urls, start=1):
+            if progress_callback is not None:
+                progress_callback(url, index, len(urls))
             try:
-                # Scrape and process each website
                 website_results = self.scrape_and_process_webpage(url, max_workers)
-                
-                # Add website metadata to each result
-                for result in website_results:
-                    result["source_website"] = url
-                    result["website_order"] = i
-                
-                all_results.extend(website_results)
-                
-                logger.info(f"Processed website {i}/{total_urls}: {url} - found {len(website_results)} images")
-                
-            except Exception as e:
-                logger.error(f"Failed to process website {url}: {str(e)}")
-                # Add an error result for this website
-                error_result = self._create_result_dict(
-                    url=url,
-                    error=f"Failed to process website: {str(e)}"
+            except Exception as error:  # noqa: BLE001
+                logger.error(
+                    "Website %d could not be processed (%s)",
+                    index,
+                    type(error).__name__,
                 )
-                error_result["source_website"] = url
-                error_result["website_order"] = i
-                all_results.append(error_result)
+                website_results = [
+                    _create_result(
+                        ImageInfo(url=url), error="Website processing failed"
+                    )
+                ]
+
+            for result in website_results:
+                result["source_website"] = url
+                result["website_order"] = index
+            all_results.extend(website_results)
 
         return all_results
 
     def export_results(
-        self, 
-        results: List[Dict[str, Any]], 
-        output_file: str, 
-        format_type: str = "json"
+        self, results: list[ImageResult], output_file: str, format_type: str = "json"
     ) -> bool:
-        """Export results to a file."""
+        """Export successful and failed image results to a file."""
+        output_path = Path(output_file)
         try:
-            output_path = Path(output_file)
-
-            if format_type.lower() == "json":
-                with open(output_path, "w", encoding="utf-8") as f:
-                    json.dump(results, f, indent=2, ensure_ascii=False)
-                logger.info(f"Results exported to {output_path}")
-                return True
-
-            elif format_type.lower() == "excel":
-                # For websites processing, we need to handle additional metadata
-                has_website_data = any(result.get("source_website") for result in results)
-                
-                if has_website_data:
-                    # Create a DataFrame directly for websites processing
-                    import pandas as pd
-                    
-                    data = []
-                    for result in results:
-                        if result["success"]:
-                            row = {
-                                "source_website": result.get("source_website", ""),
-                                "image_url": result["url"],
-                                "original_alt_text": result.get("original_alt_text", ""),
-                                "generated_alt_text": result.get("generated_alt_text", ""),
-                                "context": result.get("context", ""),
-                                "website_order": result.get("website_order", "")
-                            }
-                            data.append(row)
-                    
-                    if data:
-                        df = pd.DataFrame(data)
-                        
-                        # Create and write Excel file
-                        from io import BytesIO
-                        excel_buffer = BytesIO()
-                        
-                        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
-                            df.to_excel(
-                                writer, sheet_name="Website Alt Text Results", index=False, header=True
-                            )
-                            
-                            # Auto-adjust column widths
-                            worksheet = writer.sheets["Website Alt Text Results"]
-                            for column in worksheet.columns:
-                                max_length = 0
-                                column_letter = column[0].column_letter
-
-                                for cell in column:
-                                    try:
-                                        if len(str(cell.value)) > max_length:
-                                            max_length = len(str(cell.value))
-                                    except Exception:
-                                        pass
-
-                                # Set column width (with some padding)
-                                adjusted_width = min(max_length + 2, 50)
-                                worksheet.column_dimensions[column_letter].width = adjusted_width
-
-                        # Write the buffer to file
-                        with open(output_path, "wb") as f:
-                            f.write(excel_buffer.getvalue())
-
-                        logger.info(f"Results exported to {output_path}")
-                        return True
-                    else:
-                        logger.warning("No successful results to export")
+            match format_type.lower():
+                case "json":
+                    with output_path.open("w", encoding="utf-8") as output:
+                        json.dump(results, output, indent=2, ensure_ascii=False)
+                case "excel":
+                    if not results:
+                        logger.warning("No results to export")
                         return False
-                else:
-                    # Use existing ImageInfo-based export for single webpage/batch processing
-                    images = []
-                    for result in results:
-                        if result["success"]:
-                            img = ImageInfo(
-                                url=result["url"],
-                                alt_text=result.get("original_alt_text", ""),
-                                context=result.get("context", ""),
-                                suggested_alt_text=result.get("generated_alt_text", ""),
-                            )
-                            images.append(img)
-
-                    if images:
-                        exporter = ExcelExporter()
-                        excel_buffer = exporter.create_file(images)
-
-                        # Write the buffer to file
-                        with open(output_path, "wb") as f:
-                            f.write(excel_buffer.getvalue())
-
-                        logger.info(f"Results exported to {output_path}")
-                        return True
-                    else:
-                        logger.warning("No successful results to export")
-                        return False
-
-            else:
-                logger.error(f"Unsupported export format: {format_type}")
-                return False
-
-        except Exception as e:
-            logger.error(f"Failed to export results: {str(e)}")
+                    with self._create_excel_file(results) as workbook:
+                        output_path.write_bytes(workbook.getvalue())
+                case _:
+                    logger.error("Unsupported export format")
+                    return False
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            logger.error("Could not export results (%s)", type(error).__name__)
             return False
+
+        return True
+
+    def _create_excel_file(self, results: list[ImageResult]) -> BytesIO:
+        if not any(result.get("source_website") for result in results):
+            images = [
+                ImageInfo(
+                    url=result["url"],
+                    alt_text=result.get("original_alt_text"),
+                    context=result.get("context", ""),
+                    suggested_alt_text=result.get("generated_alt_text") or "",
+                )
+                for result in results
+            ]
+            return ExcelExporter().create_file(images)
+
+        headers = (
+            "source_website",
+            "image_url",
+            "original_alt_text",
+            "generated_alt_text",
+            "context",
+            "website_order",
+            "alt_status",
+            "status",
+            "error",
+        )
+        rows = (
+            (
+                result.get("source_website", ""),
+                result["url"],
+                result.get("original_alt_text"),
+                result.get("generated_alt_text"),
+                result.get("context", ""),
+                result.get("website_order"),
+                result.get("alt_status")
+                or describe_alt_status(result.get("original_alt_text")),
+                "Erstellt" if result["success"] else "Fehlgeschlagen",
+                result.get("error", ""),
+            )
+            for result in results
+        )
+        return write_literal_workbook(
+            headers, rows, sheet_name="Website Alt Text Results"
+        )

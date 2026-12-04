@@ -1,12 +1,18 @@
 import re
-import requests
-from bs4 import BeautifulSoup, Tag
-from typing import List, Optional
 from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup, FeatureNotFound, ParserRejectedMarkup, Tag
+
+from .config import config
+from .http_client import (
+    ResponseTooLargeError,
+    get_http_client,
+    is_http_url,
+    read_response_bytes,
+)
 from .logger import get_logger
 from .models import ImageInfo
-from .config import config
-from .http_client import get_http_client
 
 logger = get_logger(__name__)
 
@@ -25,60 +31,104 @@ TEXTS_TO_REMOVE = [
     "Nächstes Bild",
     "Ausgeblendete Navigationsebenen",
 ]
+BLOCK_CONTAINER_TAGS = (
+    "article",
+    "aside",
+    "div",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "section",
+    "table",
+    "ul",
+)
+DEFAULT_MAX_HTML_BYTES = 5 * 1024 * 1024
+DEFAULT_MAX_CONTEXT_CHARS = 2000
+
+
+def _resolve_http_url(base_url: str, value: str | list[str] | None) -> str | None:
+    """Resolve an HTML URL attribute to an absolute HTTP or HTTPS URL."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if not value or not value.strip():
+        return None
+
+    try:
+        url = urljoin(base_url, value.strip())
+    except ValueError:
+        return None
+    return url if is_http_url(url) else None
 
 
 class WebScraper:
     """Web scraper for extracting images and context from web pages."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.http_client = get_http_client()
 
-    def validate_url(self, url: str) -> bool:
-        """Validate if the URL is accessible and returns HTML content."""
-        try:
-            parsed = urlparse(url)
-            if not parsed.scheme or not parsed.netloc:
-                logger.error(f"Invalid URL format: {url}")
-                return False
-
-            response = self.http_client.head(url)
-            response.raise_for_status()
-
-            content_type = response.headers.get("content-type", "").lower()
-            if "text/html" not in content_type:
-                logger.error(f"URL does not return HTML content: {url}")
-                return False
-            return True
-
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Error validating URL {url}: {str(e)}")
-            return False
-
-    def fetch_html(self, url: str) -> Optional[BeautifulSoup]:
+    def fetch_html(self, url: str) -> BeautifulSoup | None:
         """Fetch and parse HTML content from the given URL."""
+        fetched = self._fetch_html(url)
+        return fetched[0] if fetched is not None else None
+
+    def _fetch_html(self, url: str) -> tuple[BeautifulSoup, str] | None:
+        """Fetch bounded HTML and the document's URL after redirects."""
+        if not is_http_url(url):
+            logger.warning("Rejected invalid or unsupported page URL")
+            return None
+
+        max_bytes = config["requests"].get("max_html_bytes", DEFAULT_MAX_HTML_BYTES)
         try:
-            response = self.http_client.get(url)
-            response.raise_for_status()
+            with self.http_client.get(url, stream=True) as response:
+                response.raise_for_status()
+                content_type, _, _ = response.headers.get("Content-Type", "").partition(
+                    ";"
+                )
+                if content_type.strip().lower() != "text/html":
+                    logger.warning("Page server did not return HTML")
+                    return None
 
-            soup = BeautifulSoup(response.content, "lxml")
-            return soup
+                final_url = response.url or url
+                if not is_http_url(final_url):
+                    logger.warning("Page redirected to an invalid or unsupported URL")
+                    return None
 
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Error fetching HTML from {url}: {str(e)}")
-            return None
-        except Exception as e:
-            logger.error(f"Error parsing HTML from {url}: {str(e)}")
-            return None
+                html = read_response_bytes(response, max_bytes)
+
+            return BeautifulSoup(html, "lxml"), final_url
+        except ResponseTooLargeError:
+            logger.warning("HTML response exceeded the %d-byte limit", max_bytes)
+        except requests.exceptions.HTTPError as error:
+            status = error.response.status_code if error.response is not None else None
+            logger.warning("Page request returned HTTP status %s", status)
+        except requests.exceptions.RequestException as error:
+            logger.warning("Page request failed (%s)", type(error).__name__)
+        except (FeatureNotFound, ParserRejectedMarkup) as error:
+            logger.warning("HTML parsing failed (%s)", type(error).__name__)
+        return None
 
     def is_supported_image(self, img_url: str) -> bool:
-        """Check if the image URL has a supported extension."""
-        img_url_lower = img_url.lower()
+        """Check whether a remote image path has a supported extension."""
+        if not is_http_url(img_url):
+            return False
+        path = urlparse(img_url).path.lower()
         return any(
-            img_url_lower.endswith(ext)
-            for ext in config["images"]["supported_extensions"]
+            path.endswith(ext) for ext in config["images"]["supported_extensions"]
         )
 
-    def extract_text_content(self, element) -> str:
+    def extract_text_content(self, element: Tag | None) -> str:
         """Extract clean text content from an HTML element."""
         if not element:
             return ""
@@ -88,7 +138,9 @@ class WebScraper:
         text = re.sub(r"\s+", " ", text)
         return text.strip()
 
-    def extract_context_from_element(self, element, processed_elements):
+    def extract_context_from_element(
+        self, element: Tag | None, processed_elements: set[int]
+    ) -> list[str]:
         """Helper function to extract context from a given element."""
         if not element or id(element) in processed_elements:
             return []
@@ -98,26 +150,33 @@ class WebScraper:
         min_length = config["html_parsing"]["minimal_text_length"]
 
         # Define element selectors in priority order
-        selectors = [
-            ["h1", "h2", "h3", "h4", "h5", "h6"],  # Headings (high priority)
-            ["figcaption", "caption"],             # Image/table captions (high priority)
-            ["p", "div", "span"]                   # Text content (lower priority)
-        ]
+        selectors = (
+            ("h1", "h2", "h3", "h4", "h5", "h6"),
+            ("figcaption", "caption"),
+            ("p", "div", "span"),
+        )
 
         # Extract text from elements in priority order
         for selector_group in selectors:
             for elem in element.find_all(selector_group):
+                if elem.name == "div" and elem.find(BLOCK_CONTAINER_TAGS) is not None:
+                    continue
                 text = self.extract_text_content(elem)
                 if text and len(text) > min_length:
                     context_texts.append(text)
 
         return context_texts
 
-    def find_context_elements(self, img_element) -> List[str]:
+    def find_context_elements(self, img_element: Tag) -> list[str]:
         """Find surrounding context elements for an image by traversing both upwards and downwards."""
-        context_texts = []
-        processed_elements = set()
-        max_elements = config["html_parsing"]["max_context_elements"]
+        settings = config["html_parsing"]
+        max_chars = settings.get("max_context_chars", DEFAULT_MAX_CONTEXT_CHARS)
+        max_elements = settings["max_context_elements"]
+        if max_chars <= 0 or max_elements <= 0:
+            return []
+
+        context_texts: list[str] = []
+        processed_elements: set[int] = set()
 
         # Collect context from different sources
         self._collect_upward_context(
@@ -130,12 +189,16 @@ class WebScraper:
             img_element, context_texts, processed_elements, max_elements
         )
 
-        # Clean and deduplicate the collected context
-        return self._clean_context_texts(context_texts[:max_elements])
+        cleaned = self._clean_context_texts(context_texts[:max_elements])
+        return "\n".join(cleaned)[:max_chars].rstrip().splitlines()
 
     def _collect_upward_context(
-        self, img_element, context_texts, processed_elements, max_elements
-    ):
+        self,
+        img_element: Tag,
+        context_texts: list[str],
+        processed_elements: set[int],
+        max_elements: int,
+    ) -> None:
         """Collect context by traversing upwards from the image element."""
         current = img_element.parent
         depth = 0
@@ -153,18 +216,20 @@ class WebScraper:
             depth += 1
 
     def _collect_sibling_context(
-        self, img_element, context_texts, processed_elements, max_elements
-    ):
+        self,
+        img_element: Tag,
+        context_texts: list[str],
+        processed_elements: set[int],
+        max_elements: int,
+    ) -> None:
         """Collect context from siblings of the image element."""
         if not img_element.parent or len(context_texts) >= max_elements:
             return
 
         for sibling in img_element.parent.children:
-            if (
-                len(context_texts) >= max_elements
-                or sibling == img_element
-                or not hasattr(sibling, "find_all")
-            ):
+            if len(context_texts) >= max_elements:
+                break
+            if sibling is img_element or not isinstance(sibling, Tag):
                 continue
 
             sibling_context = self.extract_context_from_element(
@@ -173,8 +238,12 @@ class WebScraper:
             context_texts.extend(sibling_context)
 
     def _collect_descendant_context(
-        self, img_element, context_texts, processed_elements, max_elements
-    ):
+        self,
+        img_element: Tag,
+        context_texts: list[str],
+        processed_elements: set[int],
+        max_elements: int,
+    ) -> None:
         """Collect additional context from descendants if needed."""
         if not img_element.parent or len(context_texts) >= max_elements:
             return
@@ -192,7 +261,7 @@ class WebScraper:
                 if child_context:
                     context_texts.append(child_context[0])
 
-    def _clean_context_texts(self, context_texts):
+    def _clean_context_texts(self, context_texts: list[str]) -> list[str]:
         """Clean and deduplicate context texts."""
         # Remove unwanted texts
         cleaned_texts = []
@@ -205,68 +274,41 @@ class WebScraper:
                 cleaned_texts.append(text)
 
         # Remove duplicates while preserving order
-        seen = set()
-        return [text for text in cleaned_texts if not (text in seen or seen.add(text))]
+        return list(dict.fromkeys(cleaned_texts))
 
-    def extract_images(self, soup: BeautifulSoup, base_url: str) -> List[ImageInfo]:
+    def extract_images(self, soup: BeautifulSoup, base_url: str) -> list[ImageInfo]:
         """Extract all supported images from the HTML with their context."""
+        base_tag = soup.find("base", href=True)
+        if isinstance(base_tag, Tag):
+            base_url = _resolve_http_url(base_url, base_tag.get("href")) or base_url
+
         images = []
-
-        img_tags = soup.find_all("img")
-        for img in img_tags:
-            # Only process Tag elements (not NavigableStrings)
-            if not isinstance(img, Tag):
+        for img in soup.find_all("img"):
+            img_url = self._find_image_url(img, base_url)
+            if img_url is None:
                 continue
 
-            # Images in carousels or lazy-loaded images may have different attributes.
-            src = img.get("src") or img.get("data-src")
-            if not src:
-                continue
-
-            # Ensure src is a string
-            if isinstance(src, list):
-                src = src[0] if src else None
-            if not src or not isinstance(src, str):
-                continue
-
-            # Convert relative URLs to absolute
-            img_url = urljoin(base_url, src)
-
-            # Check if it's a supported image format
-            if not self.is_supported_image(img_url):
-                continue
-
-            # Get current alt text
-            alt_attr = img.get("alt", "")
+            alt_attr = img.get("alt")
             if isinstance(alt_attr, list):
-                alt_text = alt_attr[0] if alt_attr else ""
-            else:
-                alt_text = alt_attr or ""
+                alt_attr = alt_attr[0] if alt_attr else ""
 
-            alt_text = str(alt_text).strip()
-
-            # Find surrounding context
-            context_elements = self.find_context_elements(img)
-            context = "\n".join(context_elements)
-
-            image_info = ImageInfo(url=img_url, alt_text=alt_text, context=context)
-
-            images.append(image_info)
+            context = "\n".join(self.find_context_elements(img))
+            images.append(ImageInfo(url=img_url, alt_text=alt_attr, context=context))
 
         return images
 
-    def scrape_page(self, url: str) -> Optional[List[ImageInfo]]:
-        """Main method to scrape a page and extract images with context."""
-        try:
-            # Fetch HTML
-            soup = self.fetch_html(url)
-            if not soup:
-                return None
+    def _find_image_url(self, img: Tag, base_url: str) -> str | None:
+        """Find the first supported URL from standard or lazy image attributes."""
+        for attribute in ("src", "data-src"):
+            url = _resolve_http_url(base_url, img.get(attribute))
+            if url is not None and self.is_supported_image(url):
+                return url
+        return None
 
-            # Extract images
-            images = self.extract_images(soup, url)
-            return images
-
-        except Exception as e:
-            logger.error(f"Error scraping page {url}: {str(e)}")
+    def scrape_page(self, url: str) -> list[ImageInfo] | None:
+        """Return the page's images, or None when the page cannot be scraped."""
+        fetched = self._fetch_html(url)
+        if fetched is None:
             return None
+        soup, final_url = fetched
+        return self.extract_images(soup, final_url)

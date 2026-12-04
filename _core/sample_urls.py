@@ -8,5 +8,4 @@ SAMPLE_URLS = [
     "https://www.zh.ch/de/wirtschaft-arbeit/wirtschaftliche-landesversorgung.html",
     "https://www.zh.ch/de/staatskanzlei/digitale-verwaltung/team.html",
     "https://www.zh.ch/de/mobilitaet/veloverkehr.html",
-    "https://www.zh.ch/de/mobilitaet/verkehrstagung.html",
 ]

@@ -1,6 +1,106 @@
-from unittest.mock import patch
+from io import BytesIO
+from unittest.mock import Mock, patch
+
+import pytest
+import requests
 from bs4 import BeautifulSoup
+
+from _core.config import config
+from _core.models import ImageInfo
 from _core.web_scraper import WebScraper
+
+
+def test_scrape_page_resolves_redirect_and_base_and_preserves_alt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scraper = WebScraper()
+    requested_url = "https://example.test/start"
+    response = requests.Response()
+    response.url = "https://example.test/redirected/page.html"
+    response.status_code = 200
+    response.headers["Content-Type"] = "TEXT/HTML; charset=utf-8"
+    body = b"""
+      <base href="../assets/">
+      <img src="image.JPG?size=large#preview">
+      <img src="file:///placeholder.jpg" data-src="lazy.png" alt="">
+      <img src="another.webp" alt=" A robot on a stage ">
+    """
+    transport = Mock(spec=["get"])
+    transport.get.return_value = response
+    monkeypatch.setattr(scraper, "http_client", transport)
+
+    with (
+        BytesIO(body) as source,
+        patch.object(response, "close", wraps=response.close) as close,
+    ):
+        response.raw = source
+        images = scraper.scrape_page(requested_url)
+        close.assert_called_once_with()
+
+    assert images is not None
+    assert [(image.url, image.alt_text) for image in images] == [
+        ("https://example.test/assets/image.JPG?size=large#preview", None),
+        ("https://example.test/assets/lazy.png", ""),
+        ("https://example.test/assets/another.webp", "A robot on a stage"),
+    ]
+    transport.get.assert_called_once_with(requested_url, stream=True)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("text/html", b"<p>No images.</p>", []),
+        ("text/html", b"<p>Body over the byte limit.</p>", None),
+        ("text/html-other", b"<p>No images.</p>", None),
+    ],
+)
+def test_scrape_page_distinguishes_empty_page_and_failed_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+    content_type: str,
+    body: bytes,
+    expected: list[ImageInfo] | None,
+) -> None:
+    scraper = WebScraper()
+    monkeypatch.setitem(config["requests"], "max_html_bytes", 24)
+    response = requests.Response()
+    response.url = "https://example.test/"
+    response.status_code = 200
+    response.headers["Content-Type"] = content_type
+    monkeypatch.setattr(scraper.http_client, "get", Mock(return_value=response))
+
+    with (
+        BytesIO(body) as source,
+        patch.object(response, "close", wraps=response.close) as close,
+    ):
+        response.raw = source
+        assert scraper.scrape_page(response.url) == expected
+        close.assert_called_once_with()
+
+
+def test_scrape_page_does_not_fetch_unsupported_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scraper = WebScraper()
+    transport = Mock(spec=["get"])
+    monkeypatch.setattr(scraper, "http_client", transport)
+
+    assert scraper.scrape_page("file:///sample.html") is None
+    assert scraper.scrape_page("https://[not-a-host/sample.html") is None
+    transport.get.assert_not_called()
+
+
+def test_extract_images_bounds_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(config["html_parsing"], "max_context_chars", 23)
+    scraper = WebScraper()
+    soup = BeautifulSoup(
+        "<figure><img src='test.jpg'><figcaption>Important information about the robot."
+        "</figcaption></figure>",
+        "lxml",
+    )
+
+    (image,) = scraper.extract_images(soup, "https://example.test/")
+
+    assert image.context == "Important information a"
 
 
 class TestWebScraperExtractContextFromElement:
@@ -36,7 +136,9 @@ class TestWebScraperExtractContextFromElement:
         section_element = soup.find("section")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(section_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            section_element, processed_elements
+        )
 
         assert len(context) > 0
         assert any("Main Heading with sufficient length" in text for text in context)
@@ -62,10 +164,14 @@ class TestWebScraperExtractContextFromElement:
         div_element = soup.find("div")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         assert len(context) > 0
-        assert any("meaningful paragraph with sufficient content" in text for text in context)
+        assert any(
+            "meaningful paragraph with sufficient content" in text for text in context
+        )
         assert any("Another div with enough text content" in text for text in context)
         assert any("span element with meaningful content" in text for text in context)
         # Short paragraph should be excluded
@@ -89,10 +195,14 @@ class TestWebScraperExtractContextFromElement:
         body_element = soup.find("body")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(body_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            body_element, processed_elements
+        )
 
         assert len(context) > 0
-        assert any("Figure caption with detailed description" in text for text in context)
+        assert any(
+            "Figure caption with detailed description" in text for text in context
+        )
         assert any("Table caption explaining the data" in text for text in context)
 
     @patch("_core.web_scraper.config")
@@ -113,7 +223,9 @@ class TestWebScraperExtractContextFromElement:
         div_element = soup.find("div")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         # Should include long texts
         assert any("sufficient length to be included" in text for text in context)
@@ -146,11 +258,13 @@ class TestWebScraperExtractContextFromElement:
         soup = BeautifulSoup(html, "lxml")
         div_element = soup.find("div")
         processed_elements = set()
-        
+
         # Add the element to processed_elements first
         processed_elements.add(id(div_element))
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         assert context == []
 
@@ -171,7 +285,9 @@ class TestWebScraperExtractContextFromElement:
         # Verify element is not in processed_elements initially
         assert id(div_element) not in processed_elements
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         # Verify element is added to processed_elements after processing
         assert id(div_element) in processed_elements
@@ -194,7 +310,9 @@ class TestWebScraperExtractContextFromElement:
         div_element = soup.find("div")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         assert context == []
 
@@ -222,11 +340,15 @@ class TestWebScraperExtractContextFromElement:
         article_element = soup.find("article")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(article_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            article_element, processed_elements
+        )
 
         assert len(context) > 0
         assert any("Article title with sufficient length" in text for text in context)
-        assert any("First paragraph with meaningful content" in text for text in context)
+        assert any(
+            "First paragraph with meaningful content" in text for text in context
+        )
         assert any("Nested span with enough content" in text for text in context)
 
     @patch("_core.web_scraper.config")
@@ -249,11 +371,15 @@ class TestWebScraperExtractContextFromElement:
         div_element = soup.find("div")
         processed_elements = set()
 
-        context = self.scraper.extract_context_from_element(div_element, processed_elements)
+        context = self.scraper.extract_context_from_element(
+            div_element, processed_elements
+        )
 
         assert len(context) > 0
         assert any("Section heading with adequate length" in text for text in context)
-        assert any("Paragraph content that provides meaningful" in text for text in context)
+        assert any(
+            "Paragraph content that provides meaningful" in text for text in context
+        )
         assert any("Caption describing visual content" in text for text in context)
         assert any("Inline content with enough text" in text for text in context)
         # List items are not in the target elements, so they shouldn't be included

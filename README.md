@@ -3,7 +3,7 @@
 **Automagically generate German alt texts for web images using AI.**
 
 ![GitHub License](https://img.shields.io/github/license/machinelearningzh/alt-text-generator)
-[![PyPI - Python](https://img.shields.io/badge/python-v3.10+-blue.svg)](https://github.com/machinelearningzh/alt-text-generator)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://github.com/machinelearningzh/alt-text-generator)
 [![GitHub Stars](https://img.shields.io/github/stars/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/issues)
 [![GitHub Pull Requests](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator.svg)](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator)
@@ -14,28 +14,21 @@
 
 ## Features
 
-- **Streamlit Web App and CLI Tool**: Input any URL to analyze all images
+- **Streamlit Web App and CLI Tool**: Analyze images on HTTP(S) pages or provide an image directly
 - **AI-powered Alt-Text Generation**: German alt-text using LLMs via OpenRouter
 - **Context Analysis**: Considers image content, surrounding text (headings, paragraphs, captions) and existing alt-text
-- **Excel Export**: Export all results as an Excel file
+- **Excel Export**: Export drafts, generation failures, and the status of the original alt attribute
 - **Parallel Processing**: Fast batch processing with configurable worker threads
-- **Multiple Image Formats**: Support for JPEG, PNG, and WebP formats
+- **Multiple Image Formats**: JPEG, PNG, and WebP for web pages. Uploads and local CLI files also accept single-page TIFFs.
 - **Batch Processing of Multiple Web Pages**: CLI tool can process URL lists
 
 ## Installation
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.12 or later.
+
 ```bash
-# Clone the repository
-git clone https://github.com/statistikZH/alt-text-generator.git
+git clone https://github.com/machinelearningZH/alt-text-generator.git
 cd alt-text-generator
-
-# Install uv (if not already installed)
-pip3 install uv
-
-# Create virtual environment and install dependencies
-uv venv
-source .venv/bin/activate  # On macOS/Linux
-# or .venv\Scripts\activate  # On Windows
 uv sync
 ```
 
@@ -56,22 +49,24 @@ Or create a `.env` file in the project root:
 OPENROUTER_API_KEY=your_api_key_here
 ```
 
-Currently, the application uses Google Gemini 3 Flash via OpenRouter. You can easily change this by simply inserting a different OpenRouter model ID in `config.yaml`.
+Set `llm.default_model` in `config.yaml` to choose the OpenRouter model. A completion that hits the token limit is retried once when `llm.retry_max_tokens` is greater than `llm.max_tokens`. The same file controls download limits, how much page context is sent, and how many images the web interface processes per page. Application diagnostics are emitted as JSON on stderr.
+
+Images are checked before inference. Large images are resized to the configured limits, single-page TIFFs are converted to WebP, and animated images use their first frame.
 
 ## Usage
 
 > [!WARNING]  
-> Your data will be processed through [OpenRouter](https://openrouter.ai/) by third parties. Please ensure you only input non-sensitive information.
+> Images and their context are sent to [OpenRouter](https://openrouter.ai/) for processing by the configured model provider. Submit only non-sensitive information.
 
 ### Streamlit Web Interface
 
 1. Start the Streamlit app:
 
 ```bash
-streamlit run main.py
+uv run streamlit run main.py --server.address 127.0.0.1
 ```
 
-2. Open in browser (http://localhost:8501 by default)
+2. Open http://localhost:8501. Run the web interface locally or give access only to trusted users. The server fetches supplied pages and the image URLs they contain. Download limits apply to the final HTTP response after redirects.
 
 ### Command-Line Interface
 
@@ -114,12 +109,12 @@ Generate alt text for a single image file or URL.
 
 **Arguments:**
 
-- `image` (required): Path to local image file or image URL
+- `image` (required): Local image path, local `file://` URI, or HTTP(S) image URL. This command also accepts GIF.
 
 **Options:**
 
 - `--context`, `-c`: Additional context information for the image (default: empty)
-- `--alt-text`, `-a`: Existing alt text to improve upon (default: empty)
+- `--alt-text`, `-a`: Existing alt text to improve upon. Omit this flag when there is no `alt` attribute, or pass `--alt-text ""` for an explicitly empty attribute.
 
 **Examples:**
 
@@ -208,13 +203,7 @@ Process images from multiple websites listed in a text file.
 ./generate-alt-text-cli websites urls.txt --workers 4 --output combined_results.json
 ```
 
-#### Global Options
-
-All commands support the following patterns:
-
-- **Output formats**: Choose between JSON or Excel formats
-- **Parallel processing**: Adjust the number of worker threads for faster processing
-- **Context information**: Provide additional context to improve alt text quality
+Batch reports distinguish missing and empty `alt` attributes and include rows where no draft was generated. The CLI exits with status 1 if a command generates no drafts, even when an output report was written.
 
 ## Project Architecture
 
@@ -233,7 +222,6 @@ The project is organized into several core modules:
   - `utils.py`: Utility functions
   - `app_info.py`: Configure UI text
   - `sample_urls.py`: Configure example URLs
-  - `text_to_remove.py`: List of texts to remove from parsed content surrounding the image, e.g., text of navigational elements
 
 - **`_cli/`**: Command-line interface
 
@@ -267,11 +255,7 @@ We use [`ruff`](https://docs.astral.sh/ruff/) for linting and formatting.
 ### Running Tests
 
 ```bash
-# Run the test suite
-uv run python -m pytest
-
-# Run with coverage
-uv run python -m pytest --cov=_core
+uv run pytest
 ```
 
 ## License

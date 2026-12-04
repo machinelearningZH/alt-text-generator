@@ -1,42 +1,47 @@
+"""Structured application diagnostics on stderr."""
+
+import json
 import logging
-import sys
-from pathlib import Path
+from datetime import UTC, datetime
+
 from .config import config
 
+_LOGGER = logging.getLogger("alt_text_generator")
 
-def setup_logging():
-    """Setup logging configuration for both file and console output."""
-    
-    # Create logs directory if it doesn't exist
-    log_path = Path("logs")
-    log_path.mkdir(exist_ok=True)
-    
-    # Configure logging format
-    log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-    date_format = "%Y-%m-%d %H:%M:%S"
-    
-    # Setup root logger
-    logging.basicConfig(
-        level=config.log_level,
-        format=log_format,
-        datefmt=date_format,
-        handlers=[
-            # File handler
-            logging.FileHandler(log_path / config["logging"]["log_file"], encoding='utf-8'),
-            # Console handler
-            logging.StreamHandler(sys.stdout)
-        ]
-    )
-    
-    # Get logger for this module
-    logger = logging.getLogger(__name__)
-    return logger
+
+class _JsonFormatter(logging.Formatter):
+    """Format a log record without serializing exception text or tracebacks."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(
+                timespec="milliseconds"
+            ),
+            "level": record.levelname,
+            "logger": record.name.removeprefix(f"{_LOGGER.name}."),
+            "message": record.getMessage(),
+        }
+        if record.exc_info and record.exc_info[0]:
+            payload["exception_type"] = record.exc_info[0].__name__
+
+        return json.dumps(payload, ensure_ascii=False)
+
+
+_HANDLER = logging.StreamHandler()
+_HANDLER.setFormatter(_JsonFormatter())
+
+
+def setup_logging() -> logging.Logger:
+    """Configure application logging independently of host and SDK logging."""
+    _LOGGER.setLevel(config.log_level)
+    _LOGGER.propagate = False
+    _LOGGER.addHandler(_HANDLER)
+    return get_logger(__name__)
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Get a logger instance for a specific module."""
-    return logging.getLogger(name)
+    """Return a module logger for messages without user or provider data."""
+    return _LOGGER.getChild(name)
 
 
-# Initialize logging when module is imported
 setup_logging()

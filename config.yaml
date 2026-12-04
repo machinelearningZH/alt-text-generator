@@ -13,7 +13,8 @@ api:
 llm:
   default_model: "google/gemini-3-flash-preview"
   max_workers: 20 # Number of parallel LLM requests
-  max_tokens: 512 # Maximum tokens for LLM response
+  max_tokens: 2048 # Token budget for the first LLM response
+  retry_max_tokens: 4096 # Token budget for one retry after a length cutoff
 
 # Supported image formats
 images:
@@ -22,21 +23,26 @@ images:
     - ".jpg"
     - ".png"
     - ".webp"
+  max_download_bytes: 20971520 # Maximum remote image or local input size (20 MiB)
+  max_upload_pixels: 80000000 # Maximum decoded input size in pixels
+  model_max_upload_edge: 2048 # Maximum edge length for model images in pixels
+  model_max_upload_bytes: 4194304 # Maximum model image size before base64 encoding
 
 # Logging Configuration
 logging:
-  log_file: "alt_text_generator.log"
   log_level: "INFO"
 
 # Request Configuration
 requests:
   timeout: 30
   max_retries: 3
+  max_html_bytes: 5242880 # Maximum HTML response size (5 MiB)
   user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 
 # HTML Parsing Configuration
 html_parsing:
   max_context_elements: 20 # Maximum elements to include as context
+  max_context_chars: 2000 # Maximum characters to include as model context
   context_search_depth: 20 # How many levels to search for context
   minimal_text_length: 5 # Minimum characters to consider for context
 
@@ -44,6 +50,7 @@ html_parsing:
 ui:
   max_context_display: 2000 # Maximum characters to display in context preview
   image_display_width: 400 # Width for image preview
+  max_page_images: 50 # Maximum images processed per page in the Streamlit app
 
 # CMS Configuration
 cms:
@@ -54,3 +61,5 @@ excel:
   image_url: "Image URL"
   alt_text_bisher: "Alt Text bisher"
   vorgeschlagener_alt_text: "Vorgeschlagener Alt-Text (Deutsch)"
+  alt_status: "Status bisheriger Alt-Text"
+  generation_status: "Status Generierung"
