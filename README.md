@@ -7,7 +7,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/issues)
 [![GitHub Pull Requests](https://img.shields.io/github/issues-pr/machinelearningZH/alt-text-generator.svg)](https://github.com/machinelearningZH/alt-text-generator/pulls)
-[![Current Version](https://img.shields.io/badge/version-0.1.0-green.svg)](https://github.com/machinelearningZH/alt-text-generator)
+[![Current Version](https://img.shields.io/badge/version-0.2.0-green.svg)](https://github.com/machinelearningZH/alt-text-generator)
 <a href="https://github.com/astral-sh/ruff"><img alt="linting - Ruff" class="off-glb" loading="lazy" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json"></a>
 
 ![Screenshot of the Alt-Text-Generator Streamlit web interface](_imgs/app_ui.png)

@@ -1,6 +1,6 @@
 [project]
 name = "alt-text-generator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Automagically generate German alt texts for images on web pages using AI."
 readme = "README.md"
 requires-python = ">=3.12"
